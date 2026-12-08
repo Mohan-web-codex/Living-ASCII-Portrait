@@ -102,6 +102,7 @@ def test_create_portrait_formats_and_landmarks(
 
     left = pdata["eyes"]["left"]
     right = pdata["eyes"]["right"]
+    fbox = pdata["faceBox"]
     for eye in (left, right):
         for coord in ("cx", "cy", "rx", "ry", "irisCx", "irisCy", "irisRadius"):
             assert coord in eye
@@ -112,6 +113,21 @@ def test_create_portrait_formats_and_landmarks(
         assert 0.0 < eye["irisCx"] < 1.0
         assert 0.0 < eye["irisCy"] < 1.0
     assert left["cx"] < right["cx"]
+
+    # Anthropometric symmetry & eye containment strictly inside [0.18, 0.82] of face width
+    rel_lx = (left["cx"] - fbox["x"]) / max(fbox["w"], 1e-6)
+    rel_rx = (right["cx"] - fbox["x"]) / max(fbox["w"], 1e-6)
+    rel_ly = (left["cy"] - fbox["y"]) / max(fbox["h"], 1e-6)
+    rel_ry = (right["cy"] - fbox["y"]) / max(fbox["h"], 1e-6)
+    rel_sep = (right["cx"] - left["cx"]) / max(fbox["w"], 1e-6)
+    assert 0.18 - 1e-3 <= rel_lx <= 0.44 + 1e-3, f"Left eye out of bounds: {rel_lx}"
+    assert 0.56 - 1e-3 <= rel_rx <= 0.82 + 1e-3, f"Right eye out of bounds: {rel_rx}"
+    assert 0.28 - 1e-3 <= rel_ly <= 0.48 + 1e-3, f"Left eye Y out of band: {rel_ly}"
+    assert 0.28 - 1e-3 <= rel_ry <= 0.48 + 1e-3, f"Right eye Y out of band: {rel_ry}"
+    assert abs(rel_ly - rel_ry) <= 0.04 + 1e-3, f"Asymmetric eye heights: {rel_ly} vs {rel_ry}"
+    assert 0.28 - 1e-3 <= rel_sep <= 0.46 + 1e-3, f"Eye separation out of range: {rel_sep}"
+    assert left["rx"] / max(fbox["w"], 1e-6) <= 0.08 + 1e-3
+    assert right["rx"] / max(fbox["w"], 1e-6) <= 0.08 + 1e-3
 
 
 def test_bright_background_suppression_preserves_subject_midtones(client: TestClient) -> None:

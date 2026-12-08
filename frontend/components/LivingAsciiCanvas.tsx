@@ -12,7 +12,6 @@ const R_HAND = 6;
 const R_BODY = 7;
 
 const EMERGE_GLYPHS = [".", ":", "*", "+"];
-const LID_SKIN_RAMP = [4, 6, 7, 8, 9, 12, 13, 14, 15];
 
 const REVEAL_DURATION = 3.2;
 const REVEAL_BAND_ROWS = 6.0;
@@ -138,11 +137,12 @@ export function LivingAsciiCanvas({
       0.78,
     );
 
-    // Clamp gaze shift strictly to +-1.2..1.8 cells inside eye sclera boundaries
+    // Clamp gaze shift strictly to +-1 cell radius inside each eye
     const avgEyeRxPx = ((leftEye.rx + rightEye.rx) * 0.5) * SRC_W;
     const avgEyeRyPx = ((leftEye.ry + rightEye.ry) * 0.5) * SRC_H;
-    const maxGazeU = clamp((1.65 * CELL_W) / Math.max(avgEyeRxPx, 1), 0.14, 0.26);
-    const maxGazeV = clamp((1.25 * CELL_H) / Math.max(avgEyeRyPx, 1), 0.10, 0.20);
+    const maxGazeU = clamp(CELL_W / Math.max(avgEyeRxPx, 1), 0.14, 0.28);
+    const maxGazeV = clamp(CELL_H / Math.max(avgEyeRyPx, 1), 0.14, 0.28);
+    const BLINK_LINE_IDX = Math.max(1, RAMP.indexOf("-"));
 
     const bounds = data.subjectBounds ?? [0, 0, 1, 1];
     const subLeft = bounds[0] * SRC_W;
@@ -569,19 +569,17 @@ export function LivingAsciiCanvas({
 
     const eyeSystem = {
       blink: 0,
-      blinkState: "idle" as "idle" | "closing" | "hold" | "opening",
+      blinkState: "idle" as "idle" | "closing" | "opening",
       blinkTimer: 0,
-      nextBlinkIn: 5.5,
-      doubleBlinkPending: false,
+      nextBlinkIn: 4.5,
 
       gazeX: 0,
       gazeY: 0,
       targetGazeX: 0,
       targetGazeY: 0,
-      idleSaccadeTimer: 2.4,
+      idleSaccadeTimer: 2.8,
       idleTargetX: 0,
       idleTargetY: 0,
-      shimmerPulse: 0,
 
       update(dt: number, elapsed: number) {
         if (elapsed > REVEAL_DURATION) {
@@ -592,67 +590,58 @@ export function LivingAsciiCanvas({
               this.blinkTimer = 0;
             }
           } else if (this.blinkState === "closing") {
-            const closeDur = 0.135;
+            // Brief ~130ms total blink cycle (65ms close + 65ms open)
+            const closeDur = 0.065;
             this.blinkTimer += dt;
             const p = clamp(this.blinkTimer / closeDur, 0, 1);
-            this.blink = p * p * (2.2 - 1.2 * p);
+            this.blink = p * p;
             if (p >= 1) {
               this.blink = 1;
-              this.blinkState = "hold";
-              this.blinkTimer = 0;
-            }
-          } else if (this.blinkState === "hold") {
-            const holdDur = 0.038;
-            this.blinkTimer += dt;
-            this.blink = 1;
-            if (this.blinkTimer >= holdDur) {
               this.blinkState = "opening";
               this.blinkTimer = 0;
             }
           } else if (this.blinkState === "opening") {
-            const openDur = 0.145;
+            const openDur = 0.065;
             this.blinkTimer += dt;
             const p = clamp(this.blinkTimer / openDur, 0, 1);
             const inv = 1 - p;
-            this.blink = inv * inv * inv;
+            this.blink = inv * inv;
             if (p >= 1) {
               this.blink = 0;
               this.blinkState = "idle";
-              if (this.doubleBlinkPending) {
-                this.doubleBlinkPending = false;
-                this.nextBlinkIn = 0.22 + Math.random() * 0.12;
-              } else {
-                // Randomized human blink interval 3.5s - 6.5s
-                this.nextBlinkIn = 3.5 + Math.random() * 3.0;
-                this.doubleBlinkPending = Math.random() < 0.15;
-              }
+              // Organic blink interval every 4-6s
+              this.nextBlinkIn = 4.0 + Math.random() * 2.0;
             }
           }
         }
 
         this.idleSaccadeTimer -= dt;
         if (this.idleSaccadeTimer <= 0) {
-          this.idleSaccadeTimer = 2.6 + Math.random() * 3.4;
-          this.idleTargetX = (Math.random() - 0.5) * maxGazeU * 0.45;
-          this.idleTargetY = (Math.random() - 0.5) * maxGazeV * 0.45;
+          this.idleSaccadeTimer = 3.0 + Math.random() * 3.0;
+          this.idleTargetX = (Math.random() - 0.5) * maxGazeU * 0.35;
+          this.idleTargetY = (Math.random() - 0.5) * maxGazeV * 0.35;
         }
 
         const cursorActiveWeight = cursor.active
           ? clamp(1 - cursor.idleTime / 4.0, 0, 1)
           : 0;
 
-        if (cursorActiveWeight > 0.02 && elapsed > 4.0) {
+        if (cursorActiveWeight > 0.02 && elapsed > 3.5) {
           const dx = cursor.px - EYE_MID_X;
           const dy = cursor.py - EYE_MID_Y;
           const cx = Math.atan(dx / (SRC_W * 0.18)) * (2 / Math.PI) * maxGazeU;
           const cy = Math.atan(dy / (SRC_H * 0.18)) * (2 / Math.PI) * maxGazeV;
-          this.targetGazeX =
-            cx * cursorActiveWeight +
-            this.idleTargetX * (1 - cursorActiveWeight);
-          this.targetGazeY =
-            cy * cursorActiveWeight +
-            this.idleTargetY * (1 - cursorActiveWeight);
-        } else if (gyro.active && gyroEnabledRef.current && elapsed > 4.0) {
+          this.targetGazeX = clamp(
+            cx * cursorActiveWeight + this.idleTargetX * (1 - cursorActiveWeight),
+            -maxGazeU,
+            maxGazeU,
+          );
+          this.targetGazeY = clamp(
+            cy * cursorActiveWeight + this.idleTargetY * (1 - cursorActiveWeight),
+            -maxGazeV,
+            maxGazeV,
+          );
+        } else if (gyro.active && gyroEnabledRef.current && elapsed > 3.5) {
           this.targetGazeX = clamp(gyro.gazeX, -maxGazeU, maxGazeU);
           this.targetGazeY = clamp(gyro.gazeY, -maxGazeV, maxGazeV);
         } else {
@@ -660,95 +649,75 @@ export function LivingAsciiCanvas({
           this.targetGazeY = this.idleTargetY;
         }
 
-        const lerpRate = 1 - Math.exp(-dt * 6.2);
+        const lerpRate = 1 - Math.exp(-dt * 6.5);
         this.gazeX += (this.targetGazeX - this.gazeX) * lerpRate;
         this.gazeY += (this.targetGazeY - this.gazeY) * lerpRate;
-
-        this.shimmerPulse =
-          0.5 +
-          0.5 *
-            Math.sin(elapsed * 2.0) *
-            Math.cos(elapsed * 0.85 + 0.5);
       },
 
-      evaluateEyeCell(i: number, origLum: number, isLeft: boolean) {
+      evaluateEyeCell(
+        i: number,
+        origLum: number,
+        origCharIdx: number,
+        isLeft: boolean,
+      ) {
         const u = eyeU[i];
         const v = eyeV[i];
         const b = this.blink;
 
-        const lidTop = -1.06 + b * 1.76;
-        const lidBot = 1.06 - b * 0.18;
-
-        const dome =
-          Math.cos(u * 1.25) * 32 + Math.sin((v + 0.55) * 1.25) * 22;
-        const creaseShadow = smoothstep(-0.35, -1.0, v) * 34;
-        const microTex = (seedA[i] - 0.5) * 12;
-        const lidSkinLum = clamp(150 + dome - creaseShadow + microTex, 68, 206);
-
-        if (v < lidTop - 0.19) {
-          return { lum: lidSkinLum, shimmer: 0, isLidSkin: true };
-        }
-
-        if (b > 0.05 && v <= lidTop + 0.18) {
-          const edgeDist = Math.abs(v - lidTop) / 0.185;
-          const lashLum = 8 + edgeDist * edgeDist * 40;
-          return { lum: lashLum, shimmer: 0, isLidSkin: false };
-        }
-
-        if (b > 0.18 && v > lidBot) {
-          return {
-            lum: clamp(lidSkinLum * 0.9, 58, 180),
-            shimmer: 0,
-            isLidSkin: true,
-          };
-        }
-
-        // Shift ONLY the iris/pupil inside this eye's detected sclera contour
         let lum = origLum;
+        let charIdx = origCharIdx;
+
+        // Subtle pupil shift within +-1 cell radius without painting synthetic bright white blocks
         const gx = this.gazeX;
         const gy = this.gazeY;
+        if (Math.hypot(gx, gy) > 0.035) {
+          const restU = isLeft ? leftRestU : rightRestU;
+          const restV = isLeft ? leftRestV : rightRestV;
+          const irisRU = isLeft ? leftIrisRU : rightIrisRU;
+          const irisRV = isLeft ? leftIrisRV : rightIrisRV;
 
-        const restU = isLeft ? leftRestU : rightRestU;
-        const restV = isLeft ? leftRestV : rightRestV;
-        const irisRU = isLeft ? leftIrisRU : rightIrisRU;
-        const irisRV = isLeft ? leftIrisRV : rightIrisRV;
+          const dRest = Math.hypot((u - restU) / irisRU, (v - restV) / irisRV);
+          const dNew = Math.hypot(
+            (u - (restU + gx)) / irisRU,
+            (v - (restV + gy)) / irisRV,
+          );
 
-        const dRest = Math.hypot((u - restU) / irisRU, (v - restV) / irisRV);
-        const dNew = Math.hypot(
-          (u - (restU + gx)) / irisRU,
-          (v - (restV + gy)) / irisRV,
-        );
+          const mRest = 1 - smoothstep(0.50, 1.10, dRest);
+          const mNew = 1 - smoothstep(0.50, 1.10, dNew);
+          const deltaIris = mNew - mRest;
 
-        const mRest = 1 - smoothstep(0.55, 1.15, dRest);
-        const mNew = 1 - smoothstep(0.55, 1.15, dNew);
-
-        const deltaIris = mNew - mRest;
-        lum -= deltaIris * 115;
-
-        if (deltaIris < -0.08) {
-          lum = Math.max(lum, 142 + -deltaIris * 52);
+          if (deltaIris > 0.08) {
+            lum *= 1 - 0.52 * deltaIris;
+            charIdx = clamp(
+              Math.round(charIdx * (1 - 0.45 * deltaIris)),
+              1,
+              RAMP_LEN - 1,
+            );
+          } else if (deltaIris < -0.08) {
+            const lift = -deltaIris * 24;
+            lum = clamp(lum + lift, Math.min(origLum, 190), 190);
+            charIdx = clamp(
+              Math.round((lum / 255) * (RAMP_LEN - 1)),
+              Math.min(origCharIdx, RAMP_LEN - 1),
+              RAMP_LEN - 1,
+            );
+          }
         }
 
-        const catchU = restU + gx + 0.15;
-        const catchV = restV + gy - 0.18;
-        const dCatch = Math.hypot(
-          (u - catchU) / 0.24,
-          (v - catchV) / 0.34,
-        );
-        const catchAmt = (1 - smoothstep(0.0, 1.0, dCatch)) * (1 - b);
-
-        const shimmerStrength = catchAmt * (0.65 + 0.25 * this.shimmerPulse);
-        lum += catchAmt * (52 + 22 * this.shimmerPulse);
-
-        if (b > 0.05) {
-          const shadowNearLid = 1 - smoothstep(0.18, 0.56, v - lidTop);
-          lum *= 1 - shadowNearLid * 0.35 * b;
+        // Organic subtle blink (~130ms): briefly dim/flatten only the 1-2 rows across eye center
+        if (b > 0.04) {
+          const centerBand = 1 - smoothstep(0.15, 0.72, Math.abs(v));
+          if (centerBand > 0.05) {
+            lum *= 1 - 0.68 * b * centerBand;
+            if (b * centerBand > 0.52 && charIdx > 0) {
+              charIdx = BLINK_LINE_IDX;
+            }
+          }
         }
 
         return {
           lum: clamp(lum, 0, 255),
-          shimmer: shimmerStrength,
-          isLidSkin: false,
+          charIdx,
         };
       },
     };
@@ -1207,25 +1176,14 @@ export function LivingAsciiCanvas({
           px += faceBreathX;
           py += faceBreathY;
           if (isLocked && !reduced) {
-            const res = eyeSystem.evaluateEyeCell(i, lum, reg === R_EYE_L);
+            const res = eyeSystem.evaluateEyeCell(
+              i,
+              lum,
+              charIdx,
+              reg === R_EYE_L,
+            );
             lum = res.lum;
-            if (lum < 14) {
-              charIdx = 0;
-            } else if (res.isLidSkin) {
-              const lidStep = clamp(
-                Math.floor(((lum - 48) / 172) * (LID_SKIN_RAMP.length - 1)),
-                0,
-                LID_SKIN_RAMP.length - 1,
-              );
-              charIdx = LID_SKIN_RAMP[lidStep];
-            } else {
-              charIdx = clamp(
-                Math.floor(Math.pow(lum / 255, 0.92) * (RAMP_LEN - 1)),
-                1,
-                RAMP_LEN - 1,
-              );
-            }
-            extraGlow += res.shimmer * 0.65;
+            charIdx = res.charIdx;
           }
         } else if (reg === R_FACE || reg === R_BINDI) {
           px += faceBreathX;
