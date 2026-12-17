@@ -531,15 +531,21 @@ def _run_mediapipe(rgb: np.ndarray, gray: np.ndarray) -> Dict[str, Any]:
 
 
 def _detect_face_opencv(gray: np.ndarray) -> Optional[Dict[str, Any]]:
-    """OpenCV Haar face/eye fallback when MediaPipe FaceLandmarker finds no landmarks."""
+    """OpenCV Haar face/eye fallback with CLAHE pre-enhancement for backlit/low-contrast portraits."""
     h, w = gray.shape
     cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
     if not cascade_path.exists():
         return None
     face_cascade = cv2.CascadeClassifier(str(cascade_path))
+    gray_u8 = np.clip(gray, 0, 255).astype(np.uint8)
+    clahe_u8 = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray_u8)
     faces = face_cascade.detectMultiScale(
-        gray.astype(np.uint8), scaleFactor=1.1, minNeighbors=4, minSize=(48, 48)
+        clahe_u8, scaleFactor=1.1, minNeighbors=4, minSize=(48, 48)
     )
+    if len(faces) == 0:
+        faces = face_cascade.detectMultiScale(
+            gray_u8, scaleFactor=1.1, minNeighbors=4, minSize=(48, 48)
+        )
     if len(faces) == 0:
         return None
 
@@ -729,6 +735,41 @@ def _heuristic_face_and_eyes(gray: np.ndarray, fg_mask: np.ndarray) -> Dict[str,
     }
 
 
+def _cleanup_fg_components(
+    fg: np.ndarray,
+    excl_mask: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Keep the main subject connected component (plus face-overlapping components) and drop tiny background specks."""
+    binary = (fg > 0.25).astype(np.uint8)
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+    if num_labels <= 2:
+        return fg
+
+    areas = stats[1:, cv2.CC_STAT_AREA]
+    if areas.size == 0:
+        return fg
+    max_area = int(areas.max())
+    if max_area <= 0:
+        return fg
+
+    keep = np.zeros_like(binary, dtype=np.float32)
+    for lbl in range(1, num_labels):
+        area = int(stats[lbl, cv2.CC_STAT_AREA])
+        comp_mask = labels == lbl
+        overlaps_face = bool(
+            excl_mask is not None and np.any(comp_mask & (excl_mask > 0))
+        )
+        if overlaps_face or area >= max(24, int(max_area * 0.14)):
+            keep[comp_mask] = 1.0
+
+    # Dilate keep mask slightly so soft hair-wisp halo adjacent to main silhouette stays intact
+    pad = max(3, int(round(fg.shape[1] * 0.012)))
+    dilated = cv2.dilate(
+        keep, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad * 2 + 1, pad * 2 + 1))
+    )
+    return fg * dilated
+
+
 def _compute_foreground_mask(
     rgb: np.ndarray,
     gray: np.ndarray,
@@ -740,7 +781,7 @@ def _compute_foreground_mask(
     """
     Isolate the portrait subject cleanly onto pure #000000 black background using
     MediaPipe Selfie Segmentation, GrabCut seeded from detected face + torso/hair box,
-    or uniform-border color isolation with smooth Gaussian edge feathering.
+    or uniform-border color isolation with connected-component cleanup and Gaussian feathering.
     """
     h, w = gray.shape
 
@@ -755,6 +796,7 @@ def _compute_foreground_mask(
         fg = np.clip((mp_person - 0.18) / 0.52, 0.0, 1.0)
         if excl_mask is not None and np.any(excl_mask > 0):
             fg = np.maximum(fg, excl_mask.astype(np.float32) / 255.0)
+        fg = _cleanup_fg_components(fg, excl_mask)
         k_blur = max(2.5, w * 0.008)
         fg = cv2.GaussianBlur(fg, (0, 0), k_blur)
         return np.clip(fg, 0.0, 1.0), True
@@ -797,6 +839,7 @@ def _compute_foreground_mask(
             if 0.04 < fg_frac < 0.92:
                 if excl_mask is not None and np.any(excl_mask > 0):
                     gc_fg = np.maximum(gc_fg, excl_mask.astype(np.float32) / 255.0)
+                gc_fg = _cleanup_fg_components(gc_fg, excl_mask)
                 fg = cv2.GaussianBlur(gc_fg, (0, 0), max(2.2, w * 0.008))
                 return np.clip(fg, 0.0, 1.0), True
         except Exception:
@@ -826,6 +869,7 @@ def _compute_foreground_mask(
         fg = np.clip((diff - 10.0) / 28.0, 0.0, 1.0)
         if excl_mask is not None and np.any(excl_mask > 0):
             fg = np.maximum(fg, excl_mask.astype(np.float32) / 255.0)
+        fg = _cleanup_fg_components(fg, excl_mask)
         fg = cv2.GaussianBlur(fg, (0, 0), max(2.0, w * 0.008))
         corner_fade = np.ones((h, w), dtype=np.float32)
         corner_fade[:2, :] *= 0.0
@@ -849,22 +893,29 @@ def _preprocess_foreground_clahe(
     face_info: Dict[str, Any],
 ) -> np.ndarray:
     """
-    Apply gentle CLAHE (clipLimit=1.8, tileGridSize=(8,8)) on the foreground subject only
-    so dark or backlit portraits retain balanced skin midtones without washing out or creating halos.
+    Apply bilateral edge-preserving smoothing + gentle CLAHE (clipLimit=1.8, tileGridSize=(8,8))
+    on the foreground subject, plus interior-only unsharp detail (~0.28) on facial features
+    and hair strands with zero outer silhouette halo.
     """
+    h, w = rgb.shape[:2]
     r_ch = rgb[:, :, 0].astype(np.float32)
     g_ch = rgb[:, :, 1].astype(np.float32)
     b_ch = rgb[:, :, 2].astype(np.float32)
     gray_f = 0.2126 * r_ch + 0.7152 * g_ch + 0.0722 * b_ch
     gray_u8 = np.clip(gray_f, 0, 255).astype(np.uint8)
 
+    # Bilateral filter keeps skin silky while preserving eyelashes, brows, lips, glasses, and hair edges
+    bilat_f = cv2.bilateralFilter(gray_u8, 5, 26, 26).astype(np.float32)
+    smooth_base = 0.55 * gray_f + 0.45 * bilat_f
+    smooth_u8 = np.clip(smooth_base, 0, 255).astype(np.uint8)
+
     clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
-    clahe_f = clahe.apply(gray_u8).astype(np.float32)
+    clahe_f = clahe.apply(smooth_u8).astype(np.float32)
 
     fg_active = fg_mask > 0.35
     fg_var = float(np.std(gray_f[fg_active])) if np.any(fg_active) else float(np.std(gray_f))
     clahe_strength = 0.45 if fg_var > 10.0 else 0.18
-    lum_base = gray_f * (1.0 - clahe_strength * fg_mask) + clahe_f * (clahe_strength * fg_mask)
+    lum_base = smooth_base * (1.0 - clahe_strength * fg_mask) + clahe_f * (clahe_strength * fg_mask)
 
     # Balance very dark / backlit faces gently without blowing out highlights
     excl_bool = face_info["excl_mask"] > 0
@@ -877,8 +928,17 @@ def _preprocess_foreground_clahe(
             lum_base,
         )
 
+    # Subtle (~0.28) interior-only unsharp detail (zero outer silhouette boundary halo)
+    erode_r = max(4, int(round(w * 0.016)))
+    erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (erode_r * 2 + 1, erode_r * 2 + 1))
+    fg_interior = cv2.erode((fg_mask > 0.55).astype(np.float32), erode_k)
+    fg_interior = cv2.GaussianBlur(fg_interior, (0, 0), max(1.5, w * 0.004))
+    blur_detail = cv2.GaussianBlur(lum_base, (0, 0), max(1.1, w * 0.0032))
+    sharpened = np.clip(lum_base + (lum_base - blur_detail) * 0.95, 0.0, 255.0)
+    lum_final = lum_base * (1.0 - 0.28 * fg_interior) + sharpened * (0.28 * fg_interior)
+
     # Smooth background strictly to pure #000000
-    return np.clip(lum_base * fg_mask, 0.0, 255.0).astype(np.float32)
+    return np.clip(lum_final * fg_mask, 0.0, 255.0).astype(np.float32)
 
 
 def _frame_onto_1024x576(
@@ -1209,12 +1269,20 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
             cells.append([c, r, idx, lum, region, int(round(hw * 100)), hs, hz, u_int, v_int])
 
     def serialize_eye(eye: Dict[str, float]) -> Dict[str, Any]:
+        tilt = float(eye.get("tilt", 0.0))
+        dx_i = eye["iris_cx"] - eye["cx"]
+        dy_i = eye["iris_cy"] - eye["cy"]
+        ct, st = math.cos(tilt), math.sin(tilt)
+        u_i = (dx_i * ct + dy_i * st) / max(eye["rx"], 1e-6)
+        v_i = (-dx_i * st + dy_i * ct) / max(eye["ry"], 1e-6)
         return {
             "cx": round(eye["cx"] / CANVAS_W, 6),
             "cy": round(eye["cy"] / CANVAS_H, 6),
             "rx": round(eye["rx"] / CANVAS_W, 6),
             "ry": round(eye["ry"] / CANVAS_H, 6),
-            "tilt": round(eye["tilt"], 5),
+            "tilt": round(tilt, 5),
+            "restU": round(_clamp(u_i, -0.45, 0.45), 5),
+            "restV": round(_clamp(v_i, -0.45, 0.45), 5),
             "irisCx": round(eye["iris_cx"] / CANVAS_W, 6),
             "irisCy": round(eye["iris_cy"] / CANVAS_H, 6),
             "irisRadius": round(eye["iris_r"] / CANVAS_W, 6),

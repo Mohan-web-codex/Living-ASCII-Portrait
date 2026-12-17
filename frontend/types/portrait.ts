@@ -25,6 +25,8 @@ export interface EyeGeometry {
   rx: number;
   ry: number;
   tilt?: number;
+  restU?: number;
+  restV?: number;
   irisCx?: number;
   irisCy?: number;
   irisRadius?: number;

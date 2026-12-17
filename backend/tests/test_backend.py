@@ -62,6 +62,10 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def test_health_endpoint(client: TestClient) -> None:
+    root_res = client.get("/")
+    assert root_res.status_code == 200
+    assert root_res.json()["status"] == "ok"
+
     res = client.get("/api/health")
     assert res.status_code == 200
     body = res.json()
@@ -155,12 +159,15 @@ def test_create_portrait_formats_and_10_field_schema(
     right = pdata["eyes"]["right"]
     fbox = pdata["faceBox"]
     for eye in (left, right):
-        for coord in ("cx", "cy", "rx", "ry", "irisCx", "irisCy", "irisRadius"):
+        for coord in ("cx", "cy", "rx", "ry", "tilt", "restU", "restV", "irisCx", "irisCy", "irisRadius"):
             assert coord in eye
         assert 0.0 < eye["cx"] < 1.0
         assert 0.0 < eye["cy"] < 1.0
         assert 0.0 < eye["rx"] < 0.4
         assert 0.0 < eye["ry"] < 0.25
+        assert -0.20 <= eye["tilt"] <= 0.20
+        assert -0.45 <= eye["restU"] <= 0.45
+        assert -0.45 <= eye["restV"] <= 0.45
     assert left["cx"] < right["cx"]
 
     # Anthropometric symmetry & eye containment strictly inside [0.18, 0.82] of face width
