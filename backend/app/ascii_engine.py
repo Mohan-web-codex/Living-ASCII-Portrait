@@ -752,22 +752,43 @@ def _cleanup_fg_components(
     if max_area <= 0:
         return fg
 
+    img_h = fg.shape[0]
     keep = np.zeros_like(binary, dtype=np.float32)
     for lbl in range(1, num_labels):
         area = int(stats[lbl, cv2.CC_STAT_AREA])
+        top = int(stats[lbl, cv2.CC_STAT_TOP])
+        comp_w = int(stats[lbl, cv2.CC_STAT_WIDTH])
+        comp_h = int(stats[lbl, cv2.CC_STAT_HEIGHT])
         comp_mask = labels == lbl
         overlaps_face = bool(
             excl_mask is not None and np.any(comp_mask & (excl_mask > 0))
         )
+        # Drop flat horizontal strips hugging the image bottom edge (desk/floor/border leaks)
+        flat_bottom_strip = (
+            (not overlaps_face)
+            and (top + comp_h >= img_h - 4)
+            and (comp_h <= max(4, int(round(img_h * 0.035))))
+            and (comp_w >= comp_h * 3)
+        )
+        if flat_bottom_strip:
+            continue
         if overlaps_face or area >= max(24, int(max_area * 0.14)):
             keep[comp_mask] = 1.0
 
     # Dilate keep mask slightly so soft hair-wisp halo adjacent to main silhouette stays intact
     pad = max(3, int(round(fg.shape[1] * 0.012)))
     dilated = cv2.dilate(
-        keep, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad * 2 + 1, pad * 2 + 1))
+        keep,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad * 2 + 1, pad * 2 + 1)),
+        borderType=cv2.BORDER_CONSTANT,
+        borderValue=0,
     )
-    return fg * dilated
+    out = fg * dilated
+    out[0, :] = 0.0
+    out[-1, :] = 0.0
+    out[:, 0] = 0.0
+    out[:, -1] = 0.0
+    return out
 
 
 def _compute_foreground_mask(
@@ -798,7 +819,7 @@ def _compute_foreground_mask(
             fg = np.maximum(fg, excl_mask.astype(np.float32) / 255.0)
         fg = _cleanup_fg_components(fg, excl_mask)
         k_blur = max(2.5, w * 0.008)
-        fg = cv2.GaussianBlur(fg, (0, 0), k_blur)
+        fg = cv2.GaussianBlur(fg, (0, 0), k_blur, borderType=cv2.BORDER_CONSTANT)
         return np.clip(fg, 0.0, 1.0), True
 
     # 2. Secondary: GrabCut seeded from detected face + torso/hair box
@@ -840,7 +861,7 @@ def _compute_foreground_mask(
                 if excl_mask is not None and np.any(excl_mask > 0):
                     gc_fg = np.maximum(gc_fg, excl_mask.astype(np.float32) / 255.0)
                 gc_fg = _cleanup_fg_components(gc_fg, excl_mask)
-                fg = cv2.GaussianBlur(gc_fg, (0, 0), max(2.2, w * 0.008))
+                fg = cv2.GaussianBlur(gc_fg, (0, 0), max(2.2, w * 0.008), borderType=cv2.BORDER_CONSTANT)
                 return np.clip(fg, 0.0, 1.0), True
         except Exception:
             pass
@@ -870,7 +891,7 @@ def _compute_foreground_mask(
         if excl_mask is not None and np.any(excl_mask > 0):
             fg = np.maximum(fg, excl_mask.astype(np.float32) / 255.0)
         fg = _cleanup_fg_components(fg, excl_mask)
-        fg = cv2.GaussianBlur(fg, (0, 0), max(2.0, w * 0.008))
+        fg = cv2.GaussianBlur(fg, (0, 0), max(2.0, w * 0.008), borderType=cv2.BORDER_CONSTANT)
         corner_fade = np.ones((h, w), dtype=np.float32)
         corner_fade[:2, :] *= 0.0
         corner_fade[-2:, :] *= 0.0
@@ -893,9 +914,9 @@ def _preprocess_foreground_clahe(
     face_info: Dict[str, Any],
 ) -> np.ndarray:
     """
-    Apply bilateral edge-preserving smoothing + gentle CLAHE (clipLimit=1.8, tileGridSize=(8,8))
-    on the foreground subject, plus interior-only unsharp detail (~0.28) on facial features
-    and hair strands with zero outer silhouette halo.
+    Apply light bilateral smoothing + gentle 30% CLAHE (clipLimit=1.2, tileGridSize=(8,8))
+    and adaptive foreground percentile normalization (p3..p97, gamma=1.12 with soft highlight knee)
+    plus interior-only subtle detail with zero outer silhouette or border halo.
     """
     h, w = rgb.shape[:2]
     r_ch = rgb[:, :, 0].astype(np.float32)
@@ -904,41 +925,74 @@ def _preprocess_foreground_clahe(
     gray_f = 0.2126 * r_ch + 0.7152 * g_ch + 0.0722 * b_ch
     gray_u8 = np.clip(gray_f, 0, 255).astype(np.uint8)
 
-    # Bilateral filter keeps skin silky while preserving eyelashes, brows, lips, glasses, and hair edges
-    bilat_f = cv2.bilateralFilter(gray_u8, 5, 26, 26).astype(np.float32)
-    smooth_base = 0.55 * gray_f + 0.45 * bilat_f
+    # Light bilateral smoothing preserves eyelashes, brows, lips, glasses, and hair edges
+    bilat_f = cv2.bilateralFilter(gray_u8, 5, 22, 22).astype(np.float32)
+    smooth_base = 0.65 * gray_f + 0.35 * bilat_f
     smooth_u8 = np.clip(smooth_base, 0, 255).astype(np.uint8)
 
-    clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
+    # Blend 30% gentle CLAHE + 70% original perceptual luminance so midtones never blow out
+    clahe = cv2.createCLAHE(clipLimit=1.2, tileGridSize=(8, 8))
     clahe_f = clahe.apply(smooth_u8).astype(np.float32)
-
-    fg_active = fg_mask > 0.35
-    fg_var = float(np.std(gray_f[fg_active])) if np.any(fg_active) else float(np.std(gray_f))
-    clahe_strength = 0.45 if fg_var > 10.0 else 0.18
+    fg_var = float(np.std(gray_f[fg_mask > 0.35])) if np.any(fg_mask > 0.35) else float(np.std(gray_f))
+    clahe_strength = 0.30 if fg_var > 10.0 else 0.14
     lum_base = smooth_base * (1.0 - clahe_strength * fg_mask) + clahe_f * (clahe_strength * fg_mask)
 
-    # Balance very dark / backlit faces gently without blowing out highlights
+    # Lift only severely dark / backlit faces gently without blowing out highlights
     excl_bool = face_info["excl_mask"] > 0
     face_med = float(np.median(lum_base[excl_bool])) if np.any(excl_bool) else 120.0
-    if face_med < 105.0 and face_med > 8.0:
-        lift_gamma = _clamp(0.76 + (face_med / 105.0) * 0.20, 0.76, 0.96)
+    if 8.0 < face_med < 85.0:
+        lift_gamma = _clamp(0.84 + (face_med / 85.0) * 0.14, 0.84, 0.98)
         lum_base = np.where(
             fg_mask > 0.05,
             np.clip((np.clip(lum_base, 0.0, 255.0) / 255.0) ** lift_gamma * 255.0, 0.0, 255.0),
             lum_base,
         )
 
-    # Subtle (~0.28) interior-only unsharp detail (zero outer silhouette boundary halo)
+    # Subtle (~0.22) interior-only unsharp detail (zero outer silhouette or border halo)
     erode_r = max(4, int(round(w * 0.016)))
     erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (erode_r * 2 + 1, erode_r * 2 + 1))
-    fg_interior = cv2.erode((fg_mask > 0.55).astype(np.float32), erode_k)
-    fg_interior = cv2.GaussianBlur(fg_interior, (0, 0), max(1.5, w * 0.004))
-    blur_detail = cv2.GaussianBlur(lum_base, (0, 0), max(1.1, w * 0.0032))
-    sharpened = np.clip(lum_base + (lum_base - blur_detail) * 0.95, 0.0, 255.0)
-    lum_final = lum_base * (1.0 - 0.28 * fg_interior) + sharpened * (0.28 * fg_interior)
+    fg_interior = cv2.erode((fg_mask > 0.55).astype(np.float32), erode_k, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    fg_interior = cv2.GaussianBlur(fg_interior, (0, 0), max(1.5, w * 0.004), borderType=cv2.BORDER_CONSTANT)
+    blur_detail = cv2.GaussianBlur(lum_base, (0, 0), max(1.1, w * 0.0032), borderType=cv2.BORDER_CONSTANT)
+    sharpened = np.clip(lum_base + (lum_base - blur_detail) * 0.85, 0.0, 255.0)
+    lum_detail = lum_base * (1.0 - 0.22 * fg_interior) + sharpened * (0.22 * fg_interior)
 
-    # Smooth background strictly to pure #000000
-    return np.clip(lum_final * fg_mask, 0.0, 255.0).astype(np.float32)
+    # Adaptive percentile normalization strictly over active foreground pixels
+    fg_sample = fg_mask > 0.60
+    if not np.any(fg_sample):
+        fg_sample = fg_mask > 0.30
+    if np.any(fg_sample):
+        active_vals = lum_detail[fg_sample]
+        p3 = float(np.percentile(active_vals, 3.0))
+        p97 = float(np.percentile(active_vals, 97.0))
+        p99 = float(np.percentile(active_vals, 99.0))
+        fg_med = float(np.median(active_vals))
+        # Keep shadow anchor gentle on already-bright photos so midtones don't stretch into 8/&/$
+        shadow_anchor = min(p3 * 0.45, 26.0) if p97 > 165.0 else p3
+        hi_anchor = max(p99, 236.0) if p97 > 175.0 else max(p97, 180.0)
+        span = max(55.0, hi_anchor - shadow_anchor)
+    else:
+        fg_med, shadow_anchor, span = 120.0, 0.0, 255.0
+
+    t = np.clip((lum_detail - shadow_anchor) / span, 0.0, 1.0)
+    # Slightly darker photographic gamma (1.12 baseline, gently deeper on bright indoor exposures)
+    photo_gamma = 1.12 + 0.14 * _clamp((fg_med - 125.0) / 80.0, 0.0, 1.0)
+    t_g = np.power(t, photo_gamma)
+    # Soft-knee shoulder above 0.78 so midtones populate :..@ and only top ~8-12% hit 8, &, $
+    u_knee = np.clip((t_g - 0.78) / 0.22, 0.0, 1.0)
+    t_out = np.where(
+        t_g > 0.78,
+        0.78 + 0.22 * np.power(u_knee, 1.55),
+        t_g,
+    )
+    lum_final = np.clip(t_out * 255.0, 0.0, 255.0)
+
+    out = np.clip(lum_final * fg_mask, 0.0, 255.0).astype(np.float32)
+    out[0, :] = 0.0
+    out[-1, :] = 0.0
+    out[:, 0] = 0.0
+    out[:, -1] = 0.0
+    return out
 
 
 def _frame_onto_1024x576(
@@ -1133,8 +1187,16 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
         face_info_raw,
     )
 
-    # Exact build_portrait_data.py GaussianBlur(radius=1.7)
-    sm_arr = cv2.GaussianBlur(raw_arr, (0, 0), 1.7)
+    # Zero outer 1px border & use BORDER_CONSTANT so edges never replicate/bleed into row=ROWS-1 or col=COLS-1
+    raw_arr[0, :] = 0.0
+    raw_arr[-1, :] = 0.0
+    raw_arr[:, 0] = 0.0
+    raw_arr[:, -1] = 0.0
+    sm_arr = cv2.GaussianBlur(raw_arr, (0, 0), 1.7, borderType=cv2.BORDER_CONSTANT)
+    sm_arr[0, :] = 0.0
+    sm_arr[-1, :] = 0.0
+    sm_arr[:, 0] = 0.0
+    sm_arr[:, -1] = 0.0
 
     face_box = face_info["face_box"]
     fx, fy, fw, fh = face_box["x"], face_box["y"], face_box["w"], face_box["h"]
@@ -1211,17 +1273,16 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
             else:
                 continue
 
-            # Exact build_portrait_data.py region-specific tone shaping
+            # Adaptive exposure-normalized region shaping (no fixed gain blowout)
             if region == R_HAIR:
-                v = max(0.0, (raw_v - 4.0) * 1.48)
-                v = min(255.0, (v / 255.0) ** 0.84 * 255.0) if v > 0.0 else 0.0
-                threshold = 10.5
+                v = min(255.0, raw_v * 1.04) if raw_v >= 8.0 else 0.0
+                threshold = 9.5
             elif region in (R_EYE_L, R_EYE_R):
-                v = _clamp((raw_v - 6.0) * 1.34, 0.0, 255.0)
+                v = _clamp(raw_v, 0.0, 255.0)
                 threshold = -1.0  # Keep ALL cells inside eye sockets (including dark pupils)
             else:
-                v = _clamp((raw_v - 6.0) * 1.32, 0.0, 255.0)
-                threshold = 12.0
+                v = _clamp(raw_v, 0.0, 255.0)
+                threshold = 10.5
 
             if v < threshold:
                 continue
@@ -1263,10 +1324,47 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
             idx = (
                 0
                 if v < 10.0
-                else min(ramp_len - 1, max(1, int((v / 255.0) ** 0.90 * (ramp_len - 1))))
+                else min(ramp_len - 1, max(1, int(round((v / 255.0) * (ramp_len - 1)))))
             )
-            lum = 0 if v < 10.0 else int(min(255.0, 50.0 + v * 0.82))
+            lum = 0 if v < 10.0 else int(_clamp(round(46.0 + v * 0.82), 46, 255))
             cells.append([c, r, idx, lum, region, int(round(hw * 100)), hs, hz, u_int, v_int])
+
+    # Strip bottom-row isolated horizontal streaks & anomalous border extensions on ROWS-3..ROWS-1
+    if cells:
+        occ = np.zeros((ROWS, COLS), dtype=bool)
+        for cell in cells:
+            occ[cell[1], cell[0]] = True
+
+        # Torso column envelope from reference rows directly above bottom strip
+        ref_r0 = max(0, ROWS - 14)
+        ref_r1 = max(ref_r0 + 1, ROWS - 3)
+        ref_cols = np.where(occ[ref_r0:ref_r1, :])[1]
+        has_env = ref_cols.size >= 10
+        env_min_c = int(ref_cols.min()) - 3 if has_env else 0
+        env_max_c = int(ref_cols.max()) + 3 if has_env else COLS - 1
+
+        # Filter top-down across bottom 3 rows so unsupported horizontal streaks drop cleanly
+        for check_r in range(max(2, ROWS - 3), ROWS):
+            for c_idx in range(COLS):
+                if not occ[check_r, c_idx]:
+                    continue
+                if has_env and (c_idx < env_min_c or c_idx > env_max_c):
+                    occ[check_r, c_idx] = False
+                    continue
+                c_lo = max(0, c_idx - 1)
+                c_hi = min(COLS, c_idx + 2)
+                supported_r1 = bool(np.any(occ[check_r - 1, c_lo:c_hi]))
+                supported_r2 = bool(np.any(occ[check_r - 2, c_lo:c_hi]))
+                if not (supported_r1 or supported_r2):
+                    occ[check_r, c_idx] = False
+
+        cells = [cell for cell in cells if occ[cell[1], cell[0]]]
+
+        if cells:
+            a_cols = np.array([cell[0] for cell in cells], dtype=np.int32)
+            a_rows = np.array([cell[1] for cell in cells], dtype=np.int32)
+            sub_min_c, sub_max_c = int(a_cols.min()), int(a_cols.max())
+            sub_min_r, sub_max_r = int(a_rows.min()), int(a_rows.max())
 
     def serialize_eye(eye: Dict[str, float]) -> Dict[str, Any]:
         tilt = float(eye.get("tilt", 0.0))

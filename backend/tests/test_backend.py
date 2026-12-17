@@ -318,3 +318,104 @@ def test_validation_rejects_bad_inputs(client: TestClient) -> None:
 
     r_404 = client.get("/api/portraits/does-not-exist-123")
     assert r_404.status_code == 404
+
+
+def test_normal_bright_portrait_histogram_avoids_blowout(client: TestClient) -> None:
+    """Bright/normally exposed portraits must retain rich midtones instead of saturating into 8/&/$."""
+    w, h = 380, 440
+    img = Image.new("RGB", (w, h), (16, 16, 20))
+    draw = ImageDraw.Draw(img)
+    # Dark hair outer halo -> warm shaded skin face -> shaded bright hoodie -> specular highlights
+    draw.ellipse([w * 0.22, h * 0.10, w * 0.78, h * 0.68], fill=(75, 72, 70))
+    # Smooth gradient shading across the face & shoulders (fg mean ~155-185)
+    for k in range(36, 0, -1):
+        t = 1.0 - (k / 36.0)
+        tone = int(125 + 95 * (t ** 1.1))
+        inset = (1.0 - t) * 0.14
+        draw.ellipse(
+            [
+                w * (0.30 + inset * 0.6),
+                h * (0.16 + inset * 0.8),
+                w * (0.70 - inset * 0.6),
+                h * (0.60 - inset * 0.8),
+            ],
+            fill=(tone, tone - 4, tone - 8),
+        )
+    # Eyes + brows + mouth
+    draw.ellipse([w * 0.35, h * 0.31, w * 0.45, h * 0.36], fill=(242, 242, 245))
+    draw.ellipse([w * 0.38, h * 0.315, w * 0.42, h * 0.355], fill=(18, 18, 22))
+    draw.ellipse([w * 0.55, h * 0.31, w * 0.65, h * 0.36], fill=(242, 242, 245))
+    draw.ellipse([w * 0.58, h * 0.315, w * 0.62, h * 0.355], fill=(18, 18, 22))
+    draw.arc([w * 0.42, h * 0.48, w * 0.58, h * 0.54], 15, 165, fill=(95, 88, 86), width=4)
+    # Shaded light hoodie
+    for y_idx in range(int(h * 0.63), h):
+        frac = (y_idx - h * 0.63) / max(1.0, h * 0.37)
+        c_val = int(195 - 55 * frac)
+        draw.line(
+            [(int(w * (0.28 - 0.12 * frac)), y_idx), (int(w * (0.72 + 0.12 * frac)), y_idx)],
+            fill=(c_val, c_val, c_val + 4),
+        )
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("bright_subject.png", buf.getvalue(), "image/png")},
+        data={"recipientName": "TonalTest", "occasion": "Birthday"},
+    )
+    assert res.status_code == 201, res.text
+    pdata = res.json()["portraitData"]
+    cells = pdata["cells"]
+    indices = [cell[2] for cell in cells]
+    top3_frac = sum(1 for idx in indices if idx >= len(RAMP) - 3) / max(1, len(indices))
+    distinct_count = len(set(indices))
+    print(f"[histogram] total={len(indices)} top3_frac={top3_frac:.3f} distinct={distinct_count}")
+    assert top3_frac < 0.20, f"Too many blown-out top-3 cells (8/&/$): {top3_frac:.3f}"
+    assert distinct_count >= 12, f"Expected >= 12 distinct ramp indices, got {distinct_count}"
+
+
+def test_bottom_row_streak_suppression(client: TestClient) -> None:
+    """Thin bright artifacts hugging the bottom edge must not leak across row == ROWS - 1."""
+    w, h = 380, 440
+    img = Image.new("RGB", (w, h), (10, 10, 14))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([w * 0.24, h * 0.10, w * 0.76, h * 0.66], fill=(70, 70, 74))
+    draw.ellipse([w * 0.31, h * 0.16, w * 0.69, h * 0.58], fill=(175, 172, 168))
+    draw.ellipse([w * 0.35, h * 0.31, w * 0.45, h * 0.36], fill=(235, 235, 238))
+    draw.ellipse([w * 0.38, h * 0.315, w * 0.42, h * 0.355], fill=(20, 20, 24))
+    draw.ellipse([w * 0.55, h * 0.31, w * 0.65, h * 0.36], fill=(235, 235, 238))
+    draw.ellipse([w * 0.58, h * 0.315, w * 0.62, h * 0.355], fill=(20, 20, 24))
+    # Narrow centered torso
+    draw.polygon(
+        [(w * 0.26, h), (w * 0.32, h * 0.63), (w * 0.68, h * 0.63), (w * 0.74, h)],
+        fill=(145, 148, 156),
+    )
+    # Inject a bright full-width 3px horizontal streak right on the bottom edge
+    draw.rectangle([0, h - 3, w - 1, h - 1], fill=(225, 225, 228))
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("bottom_leak.png", buf.getvalue(), "image/png")},
+        data={"recipientName": "EdgeClean", "occasion": "Gift"},
+    )
+    assert res.status_code == 201, res.text
+    pdata = res.json()["portraitData"]
+    rows, cols = pdata["rows"], pdata["cols"]
+    cells = pdata["cells"]
+
+    last_row_cols = [c for c, r, *_ in cells if r == rows - 1]
+    above_cols = [c for c, r, *_ in cells if r in (rows - 5, rows - 4)]
+    if above_cols:
+        max_above = max(above_cols)
+        min_above = min(above_cols)
+        assert all(min_above - 4 <= c <= max_above + 4 for c in last_row_cols), (
+            f"Found stray horizontal streak on bottom row: last_row={last_row_cols}, torso=[{min_above},{max_above}]"
+        )
+    # Outer bottom corners must always remain pure #000000
+    assert not any(c < cols * 0.10 or c > cols * 0.90 for c in last_row_cols), (
+        f"Bottom corner streak leaked: {last_row_cols}"
+    )
