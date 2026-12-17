@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import os
+
+os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
+
 from contextlib import asynccontextmanager
 from typing import Optional
 
@@ -50,6 +53,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.get("/")
+def root_status() -> dict[str, str]:
+    return {"service": "living-ascii-api", "status": "ok"}
 
 
 @app.get("/api/health", response_model=HealthResponse)

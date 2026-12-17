@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import io
 import math
+import os
 import threading
+
+os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
+
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 

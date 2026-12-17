@@ -5,13 +5,16 @@ const BACKEND_URL = (
 ).replace(/\/+$/, "");
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ slug: string }> },
 ) {
   try {
     const { slug } = await context.params;
+    const { searchParams } = new URL(request.url);
+    const countView = searchParams.get("count_view");
+    const qs = countView === "false" ? "?count_view=false" : "";
     const upstream = await fetch(
-      `${BACKEND_URL}/api/portraits/${encodeURIComponent(slug)}`,
+      `${BACKEND_URL}/api/portraits/${encodeURIComponent(slug)}${qs}`,
       {
         method: "GET",
         cache: "no-store",
@@ -21,7 +24,10 @@ export async function GET(
     const contentType = upstream.headers.get("content-type") || "";
     if (contentType.includes("application/json")) {
       const data = await upstream.json();
-      return NextResponse.json(data, { status: upstream.status });
+      return NextResponse.json(data, {
+        status: upstream.status,
+        headers: { "Cache-Control": "no-store, max-age=0" },
+      });
     }
 
     const text = await upstream.text();
