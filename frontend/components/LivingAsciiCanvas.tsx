@@ -14,6 +14,34 @@ const R_BODY = 7;
 const FALL_GLYPHS = [".", ":", ",", ";", "-", "~", "+", "*", "!", "?"];
 const LID_SKIN_RAMP = [4, 6, 7, 8, 9, 12, 13, 14, 15]; // ;-~=+*#%@0
 
+// Alphanumeric sibling pools sorted by optical density for seamless symbol/digit/letter morphing
+const ALPHANUM_TIERS: Array<[string, string, string]> = [
+  [" ", " ", " "],
+  [".", ".", "'"],
+  [",", "`", "."],
+  [":", ";", "i"],
+  [";", ":", "l"],
+  ["-", "~", "r"],
+  ["~", "-", "c"],
+  ["=", "1", "v"],
+  ["+", "7", "x"],
+  ["*", "z", "t"],
+  ["!", "s", "n"],
+  ["?", "2", "o"],
+  ["#", "3", "e"],
+  ["%", "5", "a"],
+  ["@", "4", "u"],
+  ["0", "9", "g"],
+  ["8", "6", "b"],
+  ["&", "8", "d"],
+  ["$", "0", "M"],
+];
+
+const ALPHA_BANDS = 8;
+const BAND_ALPHAS = Array.from({ length: ALPHA_BANDS }, (_, k) =>
+  Number((0.12 + (k / (ALPHA_BANDS - 1)) * 0.84).toFixed(3)),
+);
+
 // Exact wallpaper.js timeline constants (seconds)
 const PHASE1_END = 5.0; // 0-5s: top-to-bottom portrait materialization
 const REVEAL_END = 7.0; // 5-7s: 2-second full portrait reveal hold
@@ -43,6 +71,7 @@ export type GyroStatus = "unsupported" | "needs-permission" | "active" | "denied
 interface LivingAsciiCanvasProps {
   data: PortraitData;
   gyroEnabled: boolean;
+  holdEntrance?: boolean;
   onGyroStatusChange?: (status: GyroStatus) => void;
   onFirstPaint?: () => void;
 }
@@ -50,13 +79,16 @@ interface LivingAsciiCanvasProps {
 export function LivingAsciiCanvas({
   data,
   gyroEnabled,
+  holdEntrance = false,
   onGyroStatusChange,
   onFirstPaint,
 }: LivingAsciiCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gyroEnabledRef = useRef(gyroEnabled);
+  const holdEntranceRef = useRef(holdEntrance);
   const onGyroStatusRef = useRef(onGyroStatusChange);
   const onFirstPaintRef = useRef(onFirstPaint);
+  const entranceTriggerRef = useRef<(() => void) | null>(null);
   const gyroAutoRef = useRef(false);
   const gyroRef = useRef({
     active: false,
@@ -76,6 +108,14 @@ export function LivingAsciiCanvas({
   useEffect(() => {
     onFirstPaintRef.current = onFirstPaint;
   }, [onFirstPaint]);
+
+  useEffect(() => {
+    const wasHolding = holdEntranceRef.current;
+    holdEntranceRef.current = holdEntrance;
+    if (wasHolding && !holdEntrance) {
+      entranceTriggerRef.current?.();
+    }
+  }, [holdEntrance]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("DeviceOrientationEvent" in window)) {
@@ -146,6 +186,27 @@ export function LivingAsciiCanvas({
     const CELL_H = SRC_H / ROWS;
     const RAMP = data.ramp || " .,:;-~=+*!?#%@08&$";
     const RAMP_LEN = RAMP.length;
+
+    // Build unified character pool: [0..RAMP_LEN-1] = exact RAMP, followed by density-matched digits/letters
+    const charPool: string[] = Array.from(RAMP);
+    const charToPoolIdx = new Map<string, number>();
+    for (let k = 0; k < charPool.length; k++) {
+      charToPoolIdx.set(charPool[k], k);
+    }
+    const ensurePoolChar = (ch: string): number => {
+      const existing = charToPoolIdx.get(ch);
+      if (existing !== undefined) return existing;
+      const idx = charPool.length;
+      charPool.push(ch);
+      charToPoolIdx.set(ch, idx);
+      return idx;
+    };
+    const tierPoolMap: number[][] = ALPHANUM_TIERS.map(([sym, dig, letCh], tierIdx) => [
+      tierIdx < RAMP_LEN ? tierIdx : ensurePoolChar(sym),
+      ensurePoolChar(dig),
+      ensurePoolChar(letCh),
+    ]);
+    const fallPoolIndices = FALL_GLYPHS.map((ch) => ensurePoolChar(ch));
 
     const FACE_CX = (data.faceCenter?.[0] ?? 0.5) * SRC_W;
     const FACE_CY = (data.faceCenter?.[1] ?? 0.39) * SRC_H;
@@ -288,6 +349,23 @@ export function LivingAsciiCanvas({
     const glowY = new Float32Array(N);
     const glowAlpha = new Float32Array(N);
     let glowCnt = 0;
+
+    // Pre-allocated dual-glyph optical cross-fade buffers (grouped by alpha band & luminance bucket)
+    const morphTotalBuckets = ALPHA_BANDS * BUCKETS;
+    const morphCapPerBucket = Math.max(64, Math.ceil(N * 0.25));
+    const morphChar = Array.from(
+      { length: morphTotalBuckets },
+      () => new Uint8Array(morphCapPerBucket),
+    );
+    const morphX = Array.from(
+      { length: morphTotalBuckets },
+      () => new Float32Array(morphCapPerBucket),
+    );
+    const morphY = Array.from(
+      { length: morphTotalBuckets },
+      () => new Float32Array(morphCapPerBucket),
+    );
+    const morphCnt = new Int32Array(morphTotalBuckets);
 
     // =========================================================================
     // 1. VIEWPORT & CAMERA SYSTEM (Phase 3 Cinematic Zoom, NO manual zoom-out)
@@ -787,8 +865,31 @@ export function LivingAsciiCanvas({
     let lastTime = startTime;
     let manualElapsed: number | null = null;
     let rafId = 0;
-    let paintedOnce = false;
+    let renderedFrames = 0;
+    let fontsReady = false;
+    let readySignaled = false;
     let lastMaxDispPx = 0;
+    let frameTimeEmaMs = 16.6;
+
+    entranceTriggerRef.current = () => {
+      startTime = performance.now();
+      lastTime = startTime;
+    };
+
+    const fontTimeout = setTimeout(() => {
+      fontsReady = true;
+    }, 350);
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      document.fonts.ready
+        .then(() => {
+          fontsReady = true;
+        })
+        .catch(() => {
+          fontsReady = true;
+        });
+    } else {
+      fontsReady = true;
+    }
 
     // Optional URL query inspection overrides (inactive during normal viewing)
     const params = new URLSearchParams(window.location.search);
@@ -805,6 +906,7 @@ export function LivingAsciiCanvas({
       const rawDt = (now - lastTime) * 0.001;
       const dt = clamp(rawDt, 0.001, 0.05);
       lastTime = now;
+      frameTimeEmaMs = frameTimeEmaMs * 0.9 + rawDt * 1000 * 0.1;
 
       const reduced = reducedMotion.matches;
       const elapsed =
@@ -812,7 +914,9 @@ export function LivingAsciiCanvas({
           ? manualElapsed
           : reduced
             ? ZOOM_END + 1.0
-            : (now - startTime) * 0.001;
+            : holdEntranceRef.current
+              ? 0
+              : (now - startTime) * 0.001;
 
       camera.update(elapsed);
       cursor.update(dt);
@@ -828,6 +932,7 @@ export function LivingAsciiCanvas({
       const faceBreathX = Math.sin(elapsed * 0.42) * 0.16 * liveRamp;
 
       bucketCnt.fill(0);
+      morphCnt.fill(0);
       glowCnt = 0;
 
       const scale = camera.scale;
@@ -840,6 +945,9 @@ export function LivingAsciiCanvas({
       const springK = 28.0;
       const damping = Math.exp(-dt * 7.8);
       let frameMaxDispPx = 0;
+      const allowMorph = !reduced && frameTimeEmaMs < 26;
+      let activeMorphDraws = 0;
+      const maxMorphDraws = frameTimeEmaMs > 21 ? 450 : 1200;
 
       for (let i = 0; i < N; i++) {
         const tSpawn = spawnTime[i];
@@ -855,8 +963,11 @@ export function LivingAsciiCanvas({
         let lum = baseLum[i];
         let charIdx = baseIdx[i];
         let extraGlow = 0;
+        let poolIdxA = charIdx;
+        let poolIdxB = charIdx;
+        let morphFrac = 0;
 
-        // ---- PHASE 1: PORTRAIT MATERIALIZATION ----
+        // ---- PHASE 1: PORTRAIT MATERIALIZATION (smooth 350ms settle morph) ----
         let matAlpha = 1.0;
         if (elapsed < tLock) {
           const dur = tLock - tSpawn;
@@ -882,18 +993,19 @@ export function LivingAsciiCanvas({
             matAlpha = smoothstep(0.0, 0.22, fp) * (0.45 + 0.55 * fp);
           }
 
-          if (p < 0.82) {
-            const gStep =
-              Math.floor(elapsed * 14 + seedB[i] * 10) % FALL_GLYPHS.length;
-            charIdx = Math.min(
-              RAMP_LEN - 1,
-              Math.max(
-                1,
-                Math.round(
-                  1 + (gStep / FALL_GLYPHS.length) * Math.max(2, charIdx),
-                ),
-              ),
-            );
+          const gStepFloat = (elapsed * 12 + seedB[i] * 10) % fallPoolIndices.length;
+          const gStep0 = Math.floor(gStepFloat) % fallPoolIndices.length;
+          const fallGlyphPool = fallPoolIndices[gStep0];
+          const timeToLock = tLock - elapsed;
+          if (timeToLock > 0.35) {
+            poolIdxA = fallGlyphPool;
+            poolIdxB = fallGlyphPool;
+            morphFrac = 0;
+          } else {
+            const settleP = smoothstep(0, 1, 1 - timeToLock / 0.35);
+            poolIdxA = fallGlyphPool;
+            poolIdxB = charIdx;
+            morphFrac = settleP;
           }
           lum = Math.max(lum, 150) * matAlpha;
         } else if (!reduced) {
@@ -906,9 +1018,13 @@ export function LivingAsciiCanvas({
           }
         }
 
+        let hairWaveCrest = 0;
+        let hairW = 0;
+
         // ---- LAYER 1: CONTINUOUS FLOWING HAIR ----
         if (reg === R_HAIR && !reduced) {
           const hw = hairWeight[i] * hairFlowStrength;
+          hairW = hw;
           const hs = hairStrand[i];
           const hz = hairZone[i];
           const strandPhase = hs * 0.78 + seedA[i] * 0.35;
@@ -963,14 +1079,13 @@ export function LivingAsciiCanvas({
             waveCrest = 0.6 * w1 + 0.4 * w2;
           }
 
+          hairWaveCrest = waveCrest;
           px += waveX;
           py += waveY;
 
           if (elapsed >= tLock && charIdx > 0) {
             const lumRipple = waveCrest * 26 * hw;
             lum = clamp(lum + lumRipple, 28, 255);
-            const idxShift = Math.round(waveCrest * 1.65 * hw);
-            charIdx = clamp(charIdx + idxShift, 1, RAMP_LEN - 1);
             if (waveCrest > 0.62 && lum > 155) {
               extraGlow += (waveCrest - 0.62) * 0.45 * hw;
             }
@@ -998,6 +1113,9 @@ export function LivingAsciiCanvas({
                 RAMP_LEN - 1,
               );
             }
+            poolIdxA = charIdx;
+            poolIdxB = charIdx;
+            morphFrac = 0;
             extraGlow += res.shimmer * 0.78;
           }
         } else if (reg === R_FACE || reg === R_BINDI) {
@@ -1011,7 +1129,7 @@ export function LivingAsciiCanvas({
           py += bodyBreathY;
         }
 
-        // ---- LAYER 4: GENTLE ASCII FLICKER & GLYPH MICRO-SHIMMER ----
+        // ---- LAYER 4: SEAMLESS DUAL-GLYPH LIQUID-INK MORPHING & SHIMMER ----
         if (
           !reduced &&
           elapsed >= tLock &&
@@ -1021,17 +1139,45 @@ export function LivingAsciiCanvas({
           reg !== R_EYE_R
         ) {
           const flicker = Math.sin(
-            elapsed * (1.8 + seedA[i] * 2.9) + seedB[i] * 62.8,
+            elapsed * (1.35 + seedA[i] * 1.9) + seedB[i] * 62.8,
           );
-          const hiWeight = lum > 155 ? 1.0 : 0.42;
-          lum = clamp(lum + flicker * 11 * hiWeight, 22, 255);
-          if (seedC[i] > 0.86 && lum > 135 && flicker > 0.82) {
-            charIdx = clamp(
-              charIdx + (seedA[i] > 0.5 ? 1 : -1),
-              1,
-              RAMP_LEN - 1,
-            );
+          const hiWeight = lum > 155 ? 0.92 : 0.42;
+          lum = clamp(lum + flicker * 9.5 * hiWeight, 22, 255);
+
+          // Continuous floating-point morph phase (zero Math.round snapping)
+          const slowDrift =
+            Math.sin(elapsed * (0.55 + seedA[i] * 0.45) + seedB[i] * 62.8) * 0.55 +
+            Math.sin(elapsed * (0.28 + seedC[i] * 0.25) + seedA[i] * 31.4) * 0.25;
+          const hairShift = reg === R_HAIR ? hairWaveCrest * 1.15 * hairW : 0;
+          const cFloat = clamp(charIdx + slowDrift + hairShift, 1, RAMP_LEN - 1.001);
+          const idx0 = Math.floor(cFloat);
+          const idx1 = Math.min(RAMP_LEN - 1, idx0 + 1);
+          const densityFrac = smoothstep(0.0, 1.0, cFloat - idx0);
+
+          // ~32% of midtone/hair cells gently cycle between density-matched symbols, digits, and letters
+          if (seedC[i] > 0.68 && charIdx >= 3) {
+            const cyclePeriod = 2.2 + seedB[i] * 3.3;
+            const ringPhase = ((elapsed / cyclePeriod + seedA[i] * 3.0) % 3 + 3) % 3;
+            const r0 = Math.floor(ringPhase) % 3;
+            const r1 = (r0 + 1) % 3;
+            const ringFrac = smoothstep(0.0, 1.0, ringPhase - Math.floor(ringPhase));
+
+            const tier = tierPoolMap[clamp(idx0, 1, tierPoolMap.length - 1)];
+            if (densityFrac > 0.5 && idx1 !== idx0) {
+              poolIdxA = tier[r0];
+              poolIdxB = tierPoolMap[clamp(idx1, 1, tierPoolMap.length - 1)][r1];
+              morphFrac = 0.5 * ringFrac + 0.5 * densityFrac;
+            } else {
+              poolIdxA = tier[r0];
+              poolIdxB = tier[r1];
+              morphFrac = ringFrac;
+            }
+          } else {
+            poolIdxA = idx0;
+            poolIdxB = idx1;
+            morphFrac = densityFrac;
           }
+          charIdx = morphFrac >= 0.5 ? idx1 : idx0;
         }
 
         // ---- LAYER 5: INTERACTIVE CURSOR/TOUCH DISPLACEMENT & RIPPLES ----
@@ -1142,10 +1288,54 @@ export function LivingAsciiCanvas({
           0,
           BUCKETS - 1,
         );
-        const pos = bucketCnt[bIdx]++;
-        bucketChar[bIdx][pos] = charIdx;
-        bucketX[bIdx][pos] = sx;
-        bucketY[bIdx][pos] = sy;
+
+        if (
+          allowMorph &&
+          poolIdxA !== poolIdxB &&
+          morphFrac > 0.06 &&
+          morphFrac < 0.94 &&
+          activeMorphDraws < maxMorphDraws
+        ) {
+          const a0 = clamp(Math.pow(Math.cos(morphFrac * Math.PI * 0.5), 0.78), 0.12, 0.96);
+          const a1 = clamp(Math.pow(Math.sin(morphFrac * Math.PI * 0.5), 0.78), 0.12, 0.96);
+          const band0 = clamp(
+            Math.round(((a0 - 0.12) / 0.84) * (ALPHA_BANDS - 1)),
+            0,
+            ALPHA_BANDS - 1,
+          );
+          const band1 = clamp(
+            Math.round(((a1 - 0.12) / 0.84) * (ALPHA_BANDS - 1)),
+            0,
+            ALPHA_BANDS - 1,
+          );
+          const mb0 = band0 * BUCKETS + bIdx;
+          const mb1 = band1 * BUCKETS + bIdx;
+          const mPos0 = morphCnt[mb0];
+          const mPos1 = morphCnt[mb1];
+          if (mPos0 < morphCapPerBucket && mPos1 < morphCapPerBucket) {
+            morphChar[mb0][mPos0] = poolIdxA;
+            morphX[mb0][mPos0] = sx;
+            morphY[mb0][mPos0] = sy;
+            morphCnt[mb0] = mPos0 + 1;
+
+            morphChar[mb1][mPos1] = poolIdxB;
+            morphX[mb1][mPos1] = sx;
+            morphY[mb1][mPos1] = sy;
+            morphCnt[mb1] = mPos1 + 1;
+            activeMorphDraws++;
+          } else {
+            const pos = bucketCnt[bIdx]++;
+            bucketChar[bIdx][pos] = morphFrac >= 0.5 ? poolIdxB : poolIdxA;
+            bucketX[bIdx][pos] = sx;
+            bucketY[bIdx][pos] = sy;
+          }
+        } else {
+          const chosenPool = morphFrac >= 0.5 ? poolIdxB : poolIdxA;
+          const pos = bucketCnt[bIdx]++;
+          bucketChar[bIdx][pos] = chosenPool;
+          bucketX[bIdx][pos] = sx;
+          bucketY[bIdx][pos] = sy;
+        }
 
         if (lum > 186 || extraGlow > 0.14) {
           const gStrength = clamp(
@@ -1153,7 +1343,7 @@ export function LivingAsciiCanvas({
             0.1,
             1.0,
           );
-          glowChar[glowCnt] = charIdx;
+          glowChar[glowCnt] = morphFrac >= 0.5 ? poolIdxB : poolIdxA;
           glowX[glowCnt] = sx;
           glowY[glowCnt] = sy;
           glowAlpha[glowCnt] = gStrength;
@@ -1262,9 +1452,36 @@ export function LivingAsciiCanvas({
         const xs = bucketX[b];
         const ys = bucketY[b];
         for (let j = 0; j < cnt; j++) {
-          ctx.fillText(RAMP[chars[j]], xs[j], ys[j]);
+          ctx.fillText(charPool[chars[j]], xs[j], ys[j]);
         }
       }
+
+      // Draw actively cross-fading dual-glyph pairs with equal-perception optical alpha
+      for (let ab = 0; ab < ALPHA_BANDS; ab++) {
+        let bandHasAny = false;
+        const baseBand = ab * BUCKETS;
+        for (let b = 0; b < BUCKETS; b++) {
+          if (morphCnt[baseBand + b] > 0) {
+            bandHasAny = true;
+            break;
+          }
+        }
+        if (!bandHasAny) continue;
+        ctx.globalAlpha = BAND_ALPHAS[ab];
+        for (let b = 0; b < BUCKETS; b++) {
+          const mb = baseBand + b;
+          const cnt = morphCnt[mb];
+          if (cnt === 0) continue;
+          ctx.fillStyle = PALETTE[b];
+          const chars = morphChar[mb];
+          const xs = morphX[mb];
+          const ys = morphY[mb];
+          for (let j = 0; j < cnt; j++) {
+            ctx.fillText(charPool[chars[j]], xs[j], ys[j]);
+          }
+        }
+      }
+      ctx.globalAlpha = 1.0;
 
       // =====================================================================
       // RENDER PASS 2: SUBTLE SILVER-WHITE QUARTER-RES BLOOM
@@ -1285,7 +1502,7 @@ export function LivingAsciiCanvas({
         for (let j = 0; j < glowCnt; j++) {
           if (glowAlpha[j] > 0.22) {
             glowCtx.fillText(
-              RAMP[glowChar[j]],
+              charPool[glowChar[j]],
               glowX[j] * gsx,
               glowY[j] * gsy,
             );
@@ -1295,15 +1512,16 @@ export function LivingAsciiCanvas({
         ctx.save();
         ctx.globalCompositeOperation = "lighter";
         ctx.globalAlpha = 0.28;
-        if ("filter" in ctx) {
+        if ("filter" in ctx && frameTimeEmaMs < 24) {
           ctx.filter = "blur(3.5px)";
         }
         ctx.drawImage(glowCanvas, 0, 0, vw, vh);
         ctx.restore();
       }
 
-      if (!paintedOnce) {
-        paintedOnce = true;
+      renderedFrames++;
+      if (!readySignaled && renderedFrames >= 2 && fontsReady) {
+        readySignaled = true;
         onFirstPaintRef.current?.();
       }
 
@@ -1346,7 +1564,9 @@ export function LivingAsciiCanvas({
     rafId = requestAnimationFrame(renderFrame);
 
     return () => {
+      clearTimeout(fontTimeout);
       cancelAnimationFrame(rafId);
+      entranceTriggerRef.current = null;
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
