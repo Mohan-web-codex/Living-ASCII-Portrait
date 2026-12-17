@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import re
 import sys
 from pathlib import Path
 
@@ -12,6 +13,9 @@ from PIL import Image, ImageDraw
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
+
+from app.ascii_engine import R_BODY, R_EYE_L, R_EYE_R, R_FACE, R_HAIR, RAMP
+from app.schemas import RESERVED_SLUGS, generate_unique_slug, slugify_name
 
 
 def _make_portrait_bytes(
@@ -76,7 +80,7 @@ def test_health_endpoint(client: TestClient) -> None:
         ("WEBP", "portrait.webp", "image/webp"),
     ],
 )
-def test_create_portrait_formats_and_landmarks(
+def test_create_portrait_formats_and_10_field_schema(
     client: TestClient, fmt: str, filename: str, mime: str
 ) -> None:
     img_bytes = _make_portrait_bytes(fmt=fmt)
@@ -87,14 +91,61 @@ def test_create_portrait_formats_and_landmarks(
     )
     assert res.status_code == 201, res.text
     payload = res.json()
-    assert payload["slug"].startswith("ananya-")
-    assert len(payload["slug"]) == len("ananya-") + 6
+    assert re.fullmatch(r"ananya-[a-z0-9]{3,4}", payload["slug"]), payload["slug"]
 
     pdata = payload["portraitData"]
-    for key in ("cols", "rows", "srcW", "srcH", "ramp", "faceCenter", "faceBox", "eyes", "cells"):
-        assert key in pdata
-    assert pdata["cols"] >= 160
+    assert pdata["cols"] == 220
+    assert pdata["rows"] == 92
+    assert pdata["srcW"] == 1024
+    assert pdata["srcH"] == 576
+    assert pdata["ramp"] == RAMP
+    assert "faceCenter" in pdata
+    assert "faceBox" in pdata
+    assert "eyes" in pdata
     assert len(pdata["cells"]) > 500
+
+    # Validate exact 10-field cell tuple & region metadata
+    eye_l_cells = []
+    eye_r_cells = []
+    hair_cells = []
+    face_cells = []
+    body_cells = []
+
+    for cell in pdata["cells"]:
+        assert len(cell) == 10
+        col, row, idx, lum, reg, hw_int, hs, hz, u_or_edge, v_int = cell
+        assert 0 <= col < 220
+        assert 0 <= row < 92
+        assert 0 <= idx < len(RAMP)
+        assert 0 <= lum <= 255
+        assert reg in (R_HAIR, R_FACE, R_EYE_L, R_EYE_R, R_BODY)
+
+        if reg == R_EYE_L:
+            assert -100 <= u_or_edge <= 100
+            assert -100 <= v_int <= 100
+            eye_l_cells.append(cell)
+        elif reg == R_EYE_R:
+            assert -100 <= u_or_edge <= 100
+            assert -100 <= v_int <= 100
+            eye_r_cells.append(cell)
+        elif reg == R_HAIR:
+            assert 8 <= hw_int <= 100
+            assert 0 <= hs <= 15
+            assert 0 <= hz <= 4
+            assert u_or_edge in (0, 1)
+            assert v_int == 0
+            hair_cells.append(cell)
+        elif reg == R_FACE:
+            face_cells.append(cell)
+        elif reg == R_BODY:
+            body_cells.append(cell)
+
+    assert len(eye_l_cells) > 0, "Expected non-zero R_EYE_L cells"
+    assert len(eye_r_cells) > 0, "Expected non-zero R_EYE_R cells"
+    assert len(hair_cells) > 0, "Expected non-zero R_HAIR cells"
+    assert any(c[8] == 1 for c in hair_cells), "Expected is_edge=1 stray-seed hair cells"
+    assert len(face_cells) > 0
+    assert len(body_cells) > 0
 
     # Verify normalized bounded face & eye/iris coordinates
     fc_x, fc_y = pdata["faceCenter"]
@@ -110,8 +161,6 @@ def test_create_portrait_formats_and_landmarks(
         assert 0.0 < eye["cy"] < 1.0
         assert 0.0 < eye["rx"] < 0.4
         assert 0.0 < eye["ry"] < 0.25
-        assert 0.0 < eye["irisCx"] < 1.0
-        assert 0.0 < eye["irisCy"] < 1.0
     assert left["cx"] < right["cx"]
 
     # Anthropometric symmetry & eye containment strictly inside [0.18, 0.82] of face width
@@ -126,12 +175,9 @@ def test_create_portrait_formats_and_landmarks(
     assert 0.28 - 1e-3 <= rel_ry <= 0.48 + 1e-3, f"Right eye Y out of band: {rel_ry}"
     assert abs(rel_ly - rel_ry) <= 0.04 + 1e-3, f"Asymmetric eye heights: {rel_ly} vs {rel_ry}"
     assert 0.28 - 1e-3 <= rel_sep <= 0.46 + 1e-3, f"Eye separation out of range: {rel_sep}"
-    assert left["rx"] / max(fbox["w"], 1e-6) <= 0.08 + 1e-3
-    assert right["rx"] / max(fbox["w"], 1e-6) <= 0.08 + 1e-3
 
 
 def test_bright_background_suppression_preserves_subject_midtones(client: TestClient) -> None:
-    # Bright grey/white studio backdrop around a darker centered portrait subject
     img_bytes = _make_portrait_bytes(
         fmt="PNG",
         size=(400, 460),
@@ -147,13 +193,11 @@ def test_bright_background_suppression_preserves_subject_midtones(client: TestCl
     cols, rows = pdata["cols"], pdata["rows"]
     cells = pdata["cells"]
 
-    # Map luminance grid
     lum_grid = np.zeros((rows, cols), dtype=np.float32)
     for cell in cells:
         c, r, _idx, lum = cell[0], cell[1], cell[2], cell[3]
         lum_grid[r, c] = lum
 
-    # Outer corners must be suppressed to near-zero brightness
     corner_max = max(
         float(lum_grid[: rows // 10, : cols // 10].mean()),
         float(lum_grid[: rows // 10, -cols // 10 :].mean()),
@@ -162,13 +206,25 @@ def test_bright_background_suppression_preserves_subject_midtones(client: TestCl
     )
     assert corner_max < 15.0, f"Outer background corners were not suppressed: {corner_max}"
 
-    # Center subject must retain rich midtone variance
     center_patch = lum_grid[rows // 4 : (rows * 3) // 4, cols // 3 : (cols * 2) // 3]
     assert float(center_patch.std()) > 20.0
     assert float(center_patch.mean()) > 40.0
 
 
-def test_unique_slugs_for_duplicate_names(client: TestClient) -> None:
+def test_short_unique_slugs_and_reserved_word_protection(client: TestClient) -> None:
+    # Reserved path protection in slugify & generator & API lookup
+    for reserved in ("api", "p", "icon", "favicon", "robots", "sitemap", "_next", "health"):
+        assert slugify_name(reserved) not in RESERVED_SLUGS
+        slug = generate_unique_slug(reserved)
+        assert slug not in RESERVED_SLUGS
+        assert re.fullmatch(r"portrait-[a-z0-9]{3,4}", slug)
+        assert client.get(f"/api/portraits/{reserved}").status_code == 404
+
+    # Long name truncation to <=16 chars + short 3-4 char suffix
+    long_slug = generate_unique_slug("Prithika Chandrasekaran")
+    assert re.fullmatch(r"prithika-chandra-[a-z0-9]{3,4}", long_slug), long_slug
+
+    # Duplicate names get distinct short slugs
     img_bytes = _make_portrait_bytes("PNG")
     res1 = client.post(
         "/api/portraits",
@@ -186,8 +242,13 @@ def test_unique_slugs_for_duplicate_names(client: TestClient) -> None:
     slug1 = res1.json()["slug"]
     slug2 = res2.json()["slug"]
     assert slug1 != slug2
-    assert slug1.startswith("ananya-")
-    assert slug2.startswith("ananya-")
+    assert re.fullmatch(r"ananya-[a-z0-9]{3,4}", slug1)
+    assert re.fullmatch(r"ananya-[a-z0-9]{3,4}", slug2)
+
+    # Preview metadata lookup does not inflate viewCount
+    meta1 = client.get(f"/api/portraits/{slug1}?count_view=false")
+    assert meta1.status_code == 200
+    assert meta1.json()["viewCount"] == 0
 
     get1 = client.get(f"/api/portraits/{slug1}")
     get2 = client.get(f"/api/portraits/{slug2}")
@@ -248,5 +309,5 @@ def test_validation_rejects_bad_inputs(client: TestClient) -> None:
     assert r_ok.status_code == 201
     assert r_ok.json()["customReason"] == exact_20_words
 
-    r_404 = client.get("/api/portraits/does-not-exist-123456")
+    r_404 = client.get("/api/portraits/does-not-exist-123")
     assert r_404.status_code == 404

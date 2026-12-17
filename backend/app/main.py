@@ -10,7 +10,12 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from .ascii_engine import convert_image_to_ascii, get_active_vision_backend
-from .schemas import HealthResponse, PortraitResponse, validate_portrait_metadata
+from .schemas import (
+    RESERVED_SLUGS,
+    HealthResponse,
+    PortraitResponse,
+    validate_portrait_metadata,
+)
 from .storage import PortraitStorage
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB safety limit
@@ -98,9 +103,11 @@ async def create_portrait(
 
 
 @app.get("/api/portraits/{slug}", response_model=PortraitResponse)
-def get_portrait(slug: str) -> PortraitResponse:
+def get_portrait(slug: str, count_view: bool = True) -> PortraitResponse:
     clean_slug = slug.strip().lower()
-    record = storage.get_portrait_by_slug(clean_slug)
+    if not clean_slug or clean_slug in RESERVED_SLUGS:
+        raise HTTPException(status_code=404, detail="Portrait not found.")
+    record = storage.get_portrait_by_slug(clean_slug, increment_view=count_view)
     if not record:
         raise HTTPException(status_code=404, detail="Portrait not found.")
     return record

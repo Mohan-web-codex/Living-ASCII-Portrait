@@ -72,8 +72,9 @@ class PortraitStorage:
         self.init_db()
         serialized_data = json.dumps(portrait_data, separators=(",", ":"))
 
-        for _ in range(5):
-            slug = generate_unique_slug(recipient_name)
+        for attempt in range(8):
+            suffix_len = 3 if attempt < 4 else 4
+            slug = generate_unique_slug(recipient_name, suffix_length=suffix_len)
             try:
                 if self.database_url:
                     return self._insert_postgres(
@@ -159,21 +160,33 @@ class PortraitStorage:
                 portraitData=json.loads(serialized_data),
             )
 
-    def get_portrait_by_slug(self, slug: str) -> Optional[PortraitResponse]:
+    def get_portrait_by_slug(
+        self, slug: str, increment_view: bool = True
+    ) -> Optional[PortraitResponse]:
         self.init_db()
         if self.database_url:
             assert psycopg is not None
             with psycopg.connect(self.database_url, autocommit=True, row_factory=dict_row) as conn:
                 with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        UPDATE portraits
-                        SET view_count = view_count + 1
-                        WHERE slug = %s
-                        RETURNING slug, recipient_name, occasion, custom_reason, portrait_data, view_count, created_at
-                        """,
-                        (slug,),
-                    )
+                    if increment_view:
+                        cur.execute(
+                            """
+                            UPDATE portraits
+                            SET view_count = view_count + 1
+                            WHERE slug = %s
+                            RETURNING slug, recipient_name, occasion, custom_reason, portrait_data, view_count, created_at
+                            """,
+                            (slug,),
+                        )
+                    else:
+                        cur.execute(
+                            """
+                            SELECT slug, recipient_name, occasion, custom_reason, portrait_data, view_count, created_at
+                            FROM portraits
+                            WHERE slug = %s
+                            """,
+                            (slug,),
+                        )
                     row = cur.fetchone()
                     if not row:
                         return None
@@ -198,15 +211,25 @@ class PortraitStorage:
 
         with sqlite3.connect(self.sqlite_path) as conn:
             conn.row_factory = sqlite3.Row
-            cur = conn.execute(
-                """
-                UPDATE portraits
-                SET view_count = view_count + 1
-                WHERE slug = ?
-                RETURNING slug, recipient_name, occasion, custom_reason, portrait_data, view_count, created_at
-                """,
-                (slug,),
-            )
+            if increment_view:
+                cur = conn.execute(
+                    """
+                    UPDATE portraits
+                    SET view_count = view_count + 1
+                    WHERE slug = ?
+                    RETURNING slug, recipient_name, occasion, custom_reason, portrait_data, view_count, created_at
+                    """,
+                    (slug,),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    SELECT slug, recipient_name, occasion, custom_reason, portrait_data, view_count, created_at
+                    FROM portraits
+                    WHERE slug = ?
+                    """,
+                    (slug,),
+                )
             row = cur.fetchone()
             conn.commit()
             if not row:

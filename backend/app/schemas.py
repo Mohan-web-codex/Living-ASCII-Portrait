@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 MAX_NAME_LENGTH = 50
 MAX_CUSTOM_WORDS = 20
+MAX_SLUG_NAME_LENGTH = 16
 
 ALLOWED_OCCASIONS = {
     "Birthday",
@@ -20,7 +21,24 @@ ALLOWED_OCCASIONS = {
     "Custom",
 }
 
-SLUG_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+RESERVED_SLUGS = {
+    "api",
+    "p",
+    "icon",
+    "icon.svg",
+    "favicon",
+    "favicon.ico",
+    "logo-mark.svg",
+    "robots",
+    "robots.txt",
+    "sitemap",
+    "sitemap.xml",
+    "_next",
+    "next",
+    "health",
+}
+
+SLUG_ALPHABET = "0123456789abcdefghjkmnpqrstuvwxyz"
 
 
 def count_words(text: str) -> int:
@@ -32,14 +50,21 @@ def slugify_name(name: str) -> str:
     normalized = unicodedata.normalize("NFKD", name)
     ascii_only = "".join(ch for ch in normalized if not unicodedata.combining(ch))
     cleaned = re.sub(r"[^a-z0-9]+", "-", ascii_only.lower().strip())
-    cleaned = cleaned.strip("-")[:40]
-    return cleaned or "portrait"
+    cleaned = cleaned.strip("-")[:MAX_SLUG_NAME_LENGTH].strip("-")
+    if not cleaned or cleaned in RESERVED_SLUGS:
+        return "portrait"
+    return cleaned
 
 
-def generate_unique_slug(recipient_name: str) -> str:
+def generate_unique_slug(recipient_name: str, suffix_length: int = 3) -> str:
     prefix = slugify_name(recipient_name)
-    suffix = "".join(secrets.choice(SLUG_ALPHABET) for _ in range(6))
-    return f"{prefix}-{suffix}"
+    length = 3 if suffix_length <= 3 else 4
+    for _ in range(8):
+        suffix = "".join(secrets.choice(SLUG_ALPHABET) for _ in range(length))
+        candidate = f"{prefix}-{suffix}"
+        if candidate not in RESERVED_SLUGS:
+            return candidate
+    return f"portrait-{''.join(secrets.choice(SLUG_ALPHABET) for _ in range(4))}"
 
 
 def validate_portrait_metadata(
