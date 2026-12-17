@@ -24,3 +24,17 @@
     overflow-x: clip;
   }
 }
+
+/* Keep Aceternity FileUpload compact so Screen 1 fits inside 1280x720 without scrolling */
+.compact-dropzone [role="button"] {
+  padding-top: 1.25rem;
+  padding-bottom: 1.25rem;
+}
+
+.compact-dropzone .mt-10 {
+  margin-top: 1.125rem;
+}
+
+.compact-dropzone .h-32 {
+  height: 5.5rem;
+}

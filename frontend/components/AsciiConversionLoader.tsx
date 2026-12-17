@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { Image as ImageIcon } from "lucide-react";
 import { ImageGenerationLoader } from "@/components/ui/image-generation-loader";
 import { AsciiTorusCanvas } from "@/components/AsciiTorusCanvas";
+import { LogoMark } from "@/components/Navbar";
 import { PixelBlockReveal } from "@/components/PixelBlockReveal";
 
 export type LoaderPhase = "loading" | "wiping";
@@ -73,10 +74,18 @@ export function AsciiConversionLoader({
 
       {/* Unified Center Stage */}
       <div
-        className={`relative z-10 flex w-full max-w-4xl flex-col items-center justify-center gap-6 px-4 transition-opacity duration-150 sm:gap-9 ${
+        className={`relative z-10 flex w-full max-w-4xl flex-col items-center justify-center gap-5 px-4 transition-opacity duration-150 sm:gap-8 ${
           isWiping ? "opacity-0" : "opacity-100"
         }`}
       >
+        {/* Subtle minimal M header mark */}
+        <div className="pointer-events-none flex items-center gap-2 opacity-80">
+          <LogoMark className="h-5 w-auto text-[#d8e0e8]" />
+          <span className="font-mono text-xs tracking-widest text-neutral-400 uppercase">
+            Living ASCII
+          </span>
+        </div>
+
         <div className="flex w-full flex-col items-center justify-center gap-6 md:flex-row md:gap-12">
           {/* Left / Top: Uploaded Portrait + Aceternity ImageGenerationLoader */}
           <div className="relative aspect-4/3 w-full max-w-[260px] overflow-hidden rounded-2xl bg-neutral-900 outline-1 -outline-offset-1 outline-white/10 sm:max-w-[320px]">
@@ -103,7 +112,7 @@ export function AsciiConversionLoader({
           </div>
         </div>
 
-        {/* Minimalist Two-Line Monospace Counter (matching reference recording) */}
+        {/* Minimalist Two-Line Monospace Counter */}
         <div className="flex flex-col items-center text-center font-mono">
           <span className="text-xs tracking-wide text-neutral-400 sm:text-sm">
             Loading

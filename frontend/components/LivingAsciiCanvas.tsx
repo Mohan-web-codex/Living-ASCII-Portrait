@@ -1093,8 +1093,8 @@ export function LivingAsciiCanvas({
           }
         }
 
-        let vx = (curVelX[i] + (forceX - curOffX[i] * springK) * dt) * damping;
-        let vy = (curVelY[i] + (forceY - curOffY[i] * springK) * dt) * damping;
+        const vx = (curVelX[i] + (forceX - curOffX[i] * springK) * dt) * damping;
+        const vy = (curVelY[i] + (forceY - curOffY[i] * springK) * dt) * damping;
         let ox = curOffX[i] + vx * dt;
         let oy = curOffY[i] + vy * dt;
 

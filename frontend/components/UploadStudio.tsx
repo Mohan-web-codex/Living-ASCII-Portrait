@@ -32,14 +32,19 @@ export function UploadStudio() {
   const [uploadResetKey, setUploadResetKey] = useState(0);
 
   const [recipientName, setRecipientName] = useState("");
-  const [slugSuffix] = useState("k7m2x9");
+  const [slugSuffix] = useState("k7x");
   const [occasion, setOccasion] = useState<OccasionOption>("Birthday");
   const [customReason, setCustomReason] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [hostLabel, setHostLabel] = useState("domain");
 
   const previewUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (typeof window !== "undefined" && window.location.host) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setHostLabel(window.location.host);
+    }
     return () => {
       if (previewUrlRef.current) {
         URL.revokeObjectURL(previewUrlRef.current);
@@ -131,7 +136,7 @@ export function UploadStudio() {
     const payload: PortraitUploadPayload = {
       file: selectedFile,
       recipientName: trimmedName,
-      slugPreview: `/p/${slugPreview}`,
+      slugPreview: `/${slugPreview}`,
       occasion,
       ...(isCustom ? { customReason: trimmedCustomReason } : {}),
     };
@@ -147,27 +152,27 @@ export function UploadStudio() {
   return (
     <section
       aria-label="Living ASCII Upload Studio"
-      className="mx-auto flex min-h-[calc(100dvh-4rem)] w-full max-w-2xl flex-col justify-center px-4 py-8 sm:py-12"
+      className="mx-auto flex min-h-[calc(100dvh-3.5rem)] w-full max-w-2xl flex-col justify-center px-3.5 py-3 sm:px-6 sm:py-4"
     >
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="flex w-full flex-col gap-5 rounded-2xl border border-neutral-200/90 bg-white p-4 sm:p-6 dark:border-neutral-800/90 dark:bg-neutral-950/80"
+        className="flex w-full flex-col gap-3.5 rounded-2xl border border-neutral-200/90 bg-white/95 p-4 shadow-[0_24px_80px_-28px_rgba(0,0,0,0.45)] backdrop-blur-xl sm:p-5 dark:border-white/10 dark:bg-neutral-950/75"
       >
         {/* 1. Image Upload Zone */}
-        <div className="flex flex-col gap-2.5">
-          <div className="flex min-h-80 w-full items-center overflow-hidden rounded-xl border border-dashed border-neutral-200 bg-white sm:min-h-96 dark:border-neutral-800 dark:bg-black">
+        <div className="flex flex-col gap-2">
+          <div className="compact-dropzone flex min-h-[205px] w-full items-center overflow-hidden rounded-xl border border-dashed border-neutral-200 bg-white sm:min-h-[232px] dark:border-white/12 dark:bg-black/80">
             <FileUpload key={uploadResetKey} onChange={handleFileUpload} />
           </div>
 
           {!selectedFile ? (
-            <p className="px-0.5 text-center font-mono text-[11px] tracking-wide text-neutral-500 dark:text-neutral-500">
+            <p className="px-0.5 text-center font-mono text-[11px] tracking-wide text-neutral-500">
               Supports PNG, JPG, JPEG, WEBP, GIF, AVIF, HEIC, BMP, SVG
             </p>
           ) : (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-neutral-200 bg-neutral-50/90 px-3 py-2.5 dark:border-neutral-800 dark:bg-neutral-900/70">
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-neutral-200 bg-neutral-100 dark:border-neutral-800 dark:bg-neutral-950">
+            <div className="flex items-center justify-between gap-2.5 rounded-xl border border-neutral-200 bg-neutral-50/90 px-3 py-2 dark:border-white/10 dark:bg-neutral-900/70">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-neutral-200 bg-neutral-100 dark:border-white/10 dark:bg-neutral-950">
                   {previewUrl && !previewFailed ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -210,7 +215,7 @@ export function UploadStudio() {
                 <button
                   type="button"
                   onClick={handleChangePhotoClick}
-                  className="rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 transition-colors hover:border-neutral-300 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:border-neutral-600 dark:hover:bg-neutral-800 dark:hover:text-white dark:focus-visible:ring-neutral-600"
+                  className="rounded-lg border border-neutral-200 bg-white px-2.5 py-1 text-xs font-medium text-neutral-700 transition-colors hover:border-neutral-300 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 dark:border-white/15 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:border-white/25 dark:hover:bg-neutral-800 dark:hover:text-white dark:focus-visible:ring-neutral-600"
                 >
                   Change photo
                 </button>
@@ -218,7 +223,7 @@ export function UploadStudio() {
                   type="button"
                   onClick={handleClearFile}
                   aria-label="Remove selected photo"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-transparent text-neutral-500 transition-colors hover:border-neutral-200 hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 dark:text-neutral-400 dark:hover:border-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:focus-visible:ring-neutral-600"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-transparent text-neutral-500 transition-colors hover:border-neutral-200 hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 dark:text-neutral-400 dark:hover:border-white/15 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:focus-visible:ring-neutral-600"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -227,128 +232,134 @@ export function UploadStudio() {
           )}
         </div>
 
-        {/* 2. Portrait / Recipient Name */}
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <label
-              htmlFor="recipient-name"
-              className="text-sm font-medium text-neutral-800 dark:text-neutral-200"
-            >
-              Name
-            </label>
-            {recipientName.length >= 40 && (
-              <span className="font-mono text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
-                {recipientName.length} / {MAX_NAME_LENGTH}
-              </span>
-            )}
-          </div>
-          <input
-            id="recipient-name"
-            name="recipientName"
-            type="text"
-            value={recipientName}
-            onChange={handleNameChange}
-            placeholder="Enter name (e.g. Ananya)"
-            maxLength={MAX_NAME_LENGTH}
-            autoComplete="off"
-            required
-            className="h-11 w-full rounded-lg border border-neutral-200 bg-neutral-50/50 px-3.5 text-sm text-neutral-950 placeholder:text-neutral-400 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:border-neutral-800 dark:bg-black dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-neutral-600 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
-          />
-          {trimmedName.length > 0 && (
-            <p
-              aria-live="polite"
-              className="break-all px-0.5 font-mono text-xs text-neutral-500 dark:text-neutral-400"
-            >
-              yoursite.vercel.app/p/
-              <span className="text-neutral-900 dark:text-neutral-100">
-                {slugPreview}
-              </span>
-            </p>
-          )}
-        </div>
-
-        {/* 3. Occasion / Reason */}
-        <div className="flex flex-col gap-1.5">
-          <label
-            htmlFor="occasion-select"
-            className="text-sm font-medium text-neutral-800 dark:text-neutral-200"
-          >
-            Occasion / Reason
-          </label>
-          <div className="relative">
-            <select
-              id="occasion-select"
-              name="occasion"
-              value={occasion}
-              onChange={handleOccasionChange}
-              className="h-11 w-full cursor-pointer appearance-none rounded-lg border border-neutral-200 bg-neutral-50/50 pr-10 pl-3.5 text-sm text-neutral-950 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:border-neutral-800 dark:bg-black dark:text-neutral-100 dark:focus:border-neutral-600 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
-            >
-              {OCCASION_OPTIONS.map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
-            </select>
-            <ChevronDown
-              aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 right-3.5 h-4 w-4 -translate-y-1/2 text-neutral-500 dark:text-neutral-400"
+        {/* 2. Name & Occasion Row (side-by-side on desktop for clean single-viewport fit) */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {/* Portrait / Recipient Name */}
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="recipient-name"
+                className="text-xs font-medium text-neutral-800 sm:text-sm dark:text-neutral-200"
+              >
+                Name
+              </label>
+              {recipientName.length >= 40 && (
+                <span className="font-mono text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
+                  {recipientName.length} / {MAX_NAME_LENGTH}
+                </span>
+              )}
+            </div>
+            <input
+              id="recipient-name"
+              name="recipientName"
+              type="text"
+              value={recipientName}
+              onChange={handleNameChange}
+              placeholder="Enter name (e.g. Ananya)"
+              maxLength={MAX_NAME_LENGTH}
+              autoComplete="off"
+              required
+              className="h-10 w-full rounded-lg border border-neutral-200 bg-neutral-50/50 px-3 text-sm text-neutral-950 placeholder:text-neutral-400 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:border-white/10 dark:bg-black/70 dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
             />
           </div>
 
-          <AnimatePresence initial={false}>
-            {isCustom && (
-              <motion.div
-                key="custom-reason-panel"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.2, ease: "easeOut" }}
-                className="overflow-hidden"
+          {/* Occasion / Reason */}
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="occasion-select"
+              className="text-xs font-medium text-neutral-800 sm:text-sm dark:text-neutral-200"
+            >
+              Occasion / Reason
+            </label>
+            <div className="relative">
+              <select
+                id="occasion-select"
+                name="occasion"
+                value={occasion}
+                onChange={handleOccasionChange}
+                className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-neutral-200 bg-neutral-50/50 pr-9 pl-3 text-sm text-neutral-950 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:border-white/10 dark:bg-black/70 dark:text-neutral-100 dark:focus:border-white/25 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
               >
-                <div className="pt-2">
-                  <label htmlFor="custom-reason" className="sr-only">
-                    Custom occasion or note
-                  </label>
-                  <textarea
-                    id="custom-reason"
-                    name="customReason"
-                    rows={3}
-                    value={customReason}
-                    onChange={handleCustomReasonChange}
-                    placeholder="Write your custom occasion or note (max 20 words)..."
-                    aria-describedby="custom-reason-counter"
-                    className="w-full resize-none rounded-lg border border-neutral-200 bg-neutral-50/50 px-3.5 py-2.5 text-sm leading-relaxed text-neutral-950 placeholder:text-neutral-400 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:border-neutral-800 dark:bg-black dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-neutral-600 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
-                  />
-                  <div className="mt-1.5 flex items-center justify-between gap-2 px-0.5">
-                    <span className="text-xs text-neutral-500 dark:text-neutral-500">
-                      {customWordCount === MAX_CUSTOM_WORDS
-                        ? "20-word maximum reached"
-                        : "Displayed subtly on the living portrait"}
-                    </span>
-                    <span
-                      id="custom-reason-counter"
-                      aria-live="polite"
-                      className={cn(
-                        "font-mono text-xs tabular-nums transition-colors",
-                        isNearWordLimit
-                          ? "font-medium text-amber-600 dark:text-amber-400"
-                          : "text-neutral-500 dark:text-neutral-400",
-                      )}
-                    >
-                      {customWordCount} / {MAX_CUSTOM_WORDS} words
-                    </span>
-                  </div>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+                {OCCASION_OPTIONS.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2 text-neutral-500 dark:text-neutral-400"
+              />
+            </div>
+          </div>
         </div>
+
+        {/* Live Short Link Preview */}
+        {trimmedName.length > 0 && (
+          <p
+            aria-live="polite"
+            className="-mt-1.5 break-all px-0.5 font-mono text-xs text-neutral-500 dark:text-neutral-400"
+          >
+            {hostLabel}/
+            <span className="font-medium text-neutral-900 dark:text-[#d8e0e8]">
+              {slugPreview}
+            </span>
+          </p>
+        )}
+
+        {/* Custom Occasion Note */}
+        <AnimatePresence initial={false}>
+          {isCustom && (
+            <motion.div
+              key="custom-reason-panel"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.18, ease: "easeOut" }}
+              className="overflow-hidden"
+            >
+              <div>
+                <label htmlFor="custom-reason" className="sr-only">
+                  Custom occasion or note
+                </label>
+                <textarea
+                  id="custom-reason"
+                  name="customReason"
+                  rows={2}
+                  value={customReason}
+                  onChange={handleCustomReasonChange}
+                  placeholder="Write your custom occasion or note (max 20 words)..."
+                  aria-describedby="custom-reason-counter"
+                  className="w-full resize-none rounded-lg border border-neutral-200 bg-neutral-50/50 px-3 py-2 text-sm leading-snug text-neutral-950 placeholder:text-neutral-400 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:border-white/10 dark:bg-black/70 dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
+                />
+                <div className="mt-1 flex items-center justify-between gap-2 px-0.5">
+                  <span className="text-[11px] text-neutral-500">
+                    {customWordCount === MAX_CUSTOM_WORDS
+                      ? "20-word maximum reached"
+                      : "Displayed subtly on the living portrait"}
+                  </span>
+                  <span
+                    id="custom-reason-counter"
+                    aria-live="polite"
+                    className={cn(
+                      "font-mono text-[11px] tabular-nums transition-colors",
+                      isNearWordLimit
+                        ? "font-medium text-amber-600 dark:text-amber-400"
+                        : "text-neutral-500 dark:text-neutral-400",
+                    )}
+                  >
+                    {customWordCount} / {MAX_CUSTOM_WORDS} words
+                  </span>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Inline API / Conversion Error Alert */}
         {submitError && (
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300"
+            className="flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300"
           >
             <AlertCircle
               className="mt-0.5 h-4 w-4 shrink-0"
@@ -358,11 +369,11 @@ export function UploadStudio() {
           </div>
         )}
 
-        {/* 4. Primary Action Button */}
+        {/* 3. Primary Action Button */}
         <button
           type="submit"
           disabled={!canSubmit}
-          className="inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent bg-neutral-950 px-4 text-sm font-medium text-white transition-colors hover:bg-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900 focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:cursor-not-allowed disabled:border-neutral-200 disabled:bg-neutral-100 disabled:text-neutral-400 dark:bg-neutral-100 dark:text-neutral-950 dark:hover:bg-white dark:focus-visible:ring-neutral-200 dark:focus-visible:ring-offset-neutral-950 dark:disabled:border-neutral-800 dark:disabled:bg-neutral-900 dark:disabled:text-neutral-500"
+          className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent bg-neutral-950 px-4 text-sm font-medium text-white transition-colors hover:bg-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900 focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:cursor-not-allowed disabled:border-neutral-200 disabled:bg-neutral-100 disabled:text-neutral-400 dark:bg-[#d8e0e8] dark:text-neutral-950 dark:hover:bg-white dark:focus-visible:ring-neutral-200 dark:focus-visible:ring-offset-neutral-950 dark:disabled:border-white/10 dark:disabled:bg-neutral-900 dark:disabled:text-neutral-500"
         >
           <span>Convert to Living ASCII →</span>
         </button>
