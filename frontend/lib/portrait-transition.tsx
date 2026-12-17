@@ -208,7 +208,7 @@ export function PortraitTransitionProvider({
           finishStartedAt = now;
           const t = Math.min(1, elapsed / minShowcaseMs);
           finishStartProgress = Math.min(92, (1 - Math.pow(1 - t, 2.2)) * 92);
-          router.prefetch(`/p/${apiResult.slug}`);
+          router.prefetch(`/${apiResult.slug}`);
         }
 
         const rampDur = reducedMotion ? 100 : 320;
@@ -222,7 +222,7 @@ export function PortraitTransitionProvider({
           // Progress reached 100%: navigate behind closed #000000 tiles, then wipe open
           const slug = apiResult.slug;
           targetSlugRef.current = slug;
-          router.push(`/p/${slug}`);
+          router.push(`/${slug}`);
           fallbackTimerRef.current = setTimeout(() => {
             beginWipe();
           }, 420);

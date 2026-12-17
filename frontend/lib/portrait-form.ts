@@ -1,5 +1,23 @@
 export const MAX_NAME_LENGTH = 50;
 export const MAX_CUSTOM_WORDS = 20;
+export const MAX_SLUG_NAME_LENGTH = 16;
+
+const RESERVED_SLUGS = new Set([
+  "api",
+  "p",
+  "icon",
+  "icon.svg",
+  "favicon",
+  "favicon.ico",
+  "logo-mark.svg",
+  "robots",
+  "robots.txt",
+  "sitemap",
+  "sitemap.xml",
+  "_next",
+  "next",
+  "health",
+]);
 
 const SUPPORTED_IMAGE_EXTENSIONS = new Set([
   "png",
@@ -63,18 +81,22 @@ export function slugifyName(name: string): string {
     .trim()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 40);
+    .slice(0, MAX_SLUG_NAME_LENGTH)
+    .replace(/^-+|-+$/g, "");
 
-  return normalized || "portrait";
+  if (!normalized || RESERVED_SLUGS.has(normalized)) {
+    return "portrait";
+  }
+  return normalized;
 }
 
 /**
- * Generates a short 6-character alphanumeric suffix matching Phase 2 slug format.
+ * Generates a short 3-character alphanumeric suffix matching crisp /{name}-{id} slugs.
  */
 export function createSlugSuffix(): string {
-  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+  const alphabet = "0123456789abcdefghjkmnpqrstuvwxyz";
   let result = "";
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 3; i++) {
     result += alphabet[Math.floor(Math.random() * alphabet.length)];
   }
   return result;

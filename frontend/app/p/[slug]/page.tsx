@@ -1,23 +1,10 @@
-import type { Metadata } from "next";
-import { PortraitViewer } from "@/components/PortraitViewer";
+import { permanentRedirect } from "next/navigation";
 
-export async function generateMetadata({
-  params,
-}: {
-  params: Promise<{ slug: string }>;
-}): Promise<Metadata> {
-  const { slug } = await params;
-  return {
-    title: `Living ASCII — ${slug}`,
-    description: "Interactive Living ASCII Portrait experience.",
-  };
-}
-
-export default async function PortraitPage({
+export default async function LegacyPortraitRedirectPage({
   params,
 }: {
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  return <PortraitViewer slug={slug} />;
+  permanentRedirect(`/${encodeURIComponent(slug.trim().toLowerCase())}`);
 }
