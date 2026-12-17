@@ -12,14 +12,21 @@ import { usePortraitTransition } from "@/lib/portrait-transition";
 import type { PortraitRecord } from "@/types/portrait";
 
 export function PortraitViewer({ slug }: { slug: string }) {
-  const { consumeCachedPortrait, notifyPortraitMounted } =
-    usePortraitTransition();
+  const {
+    consumeCachedPortrait,
+    notifyPortraitMounted,
+    isWaitingForEntrance,
+    subscribeEntranceStart,
+  } = usePortraitTransition();
   const [record, setRecord] = useState<PortraitRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [gyroEnabled, setGyroEnabled] = useState(false);
   const [gyroStatus, setGyroStatus] = useState<GyroStatus>("unsupported");
   const [copied, setCopied] = useState(false);
+  const [holdingEntrance, setHoldingEntrance] = useState(() =>
+    isWaitingForEntrance(slug),
+  );
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -27,6 +34,18 @@ export function PortraitViewer({ slug }: { slug: string }) {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isWaitingForEntrance(slug)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setHoldingEntrance(false);
+      return;
+    }
+    setHoldingEntrance(true);
+    return subscribeEntranceStart(() => {
+      setHoldingEntrance(false);
+    });
+  }, [isWaitingForEntrance, slug, subscribeEntranceStart]);
 
   useEffect(() => {
     let cancelled = false;
@@ -162,27 +181,34 @@ export function PortraitViewer({ slug }: { slug: string }) {
       <LivingAsciiCanvas
         data={record.portraitData}
         gyroEnabled={gyroEnabled}
+        holdEntrance={holdingEntrance}
         onGyroStatusChange={setGyroStatus}
         onFirstPaint={handleFirstPaint}
       />
 
-      {/* Top-left subtle M watermark + recipient attribution */}
+      {/* Top-left quiet clickable M home link + recipient attribution */}
       <div
         className={
           gyroStatus === "needs-permission"
-            ? "pointer-events-none fixed top-4 left-4 z-20 flex max-w-[calc(100vw-276px)] items-center gap-2 select-none sm:max-w-[50vw]"
-            : "pointer-events-none fixed top-4 left-4 z-20 flex max-w-[calc(100vw-160px)] items-center gap-2 select-none sm:max-w-[60vw]"
+            ? "pointer-events-none fixed top-0 left-0 z-20 flex max-w-[calc(100vw-276px)] items-center gap-2 pt-[max(1rem,env(safe-area-inset-top))] pl-[max(1rem,env(safe-area-inset-left))] select-none sm:max-w-[50vw]"
+            : "pointer-events-none fixed top-0 left-0 z-20 flex max-w-[calc(100vw-160px)] items-center gap-2 pt-[max(1rem,env(safe-area-inset-top))] pl-[max(1rem,env(safe-area-inset-left))] select-none sm:max-w-[60vw]"
         }
       >
-        <LogoMark className="h-3.5 w-auto shrink-0 text-[#d8e0e8]/40" />
+        <Link
+          href="/"
+          aria-label="Create a new Living ASCII Portrait"
+          className="pointer-events-auto inline-flex shrink-0 items-center rounded-sm py-0.5 text-[#d8e0e8] opacity-65 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+        >
+          <LogoMark className="h-3.5 w-auto" />
+        </Link>
         <p className="truncate font-mono text-[11px] text-white/40">
           {record.recipientName}
           {occasionLabel ? ` · ${occasionLabel}` : ""}
         </p>
       </div>
 
-      {/* Top-right compact short-link copy pill */}
-      <div className="fixed top-4 right-4 z-30 flex items-center gap-2">
+      {/* Top-right compact short-link copy pill with safe-area padding */}
+      <div className="fixed top-0 right-0 z-30 flex items-center gap-2 pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))]">
         {gyroStatus === "needs-permission" && (
           <button
             type="button"
@@ -215,6 +241,10 @@ export function PortraitViewer({ slug }: { slug: string }) {
             </span>
           )}
         </button>
+
+        <span role="status" aria-live="polite" className="sr-only">
+          {copied ? "Link copied" : ""}
+        </span>
       </div>
     </div>
   );
