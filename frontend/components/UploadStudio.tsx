@@ -152,7 +152,7 @@ export function UploadStudio() {
   return (
     <section
       aria-label="Living ASCII Upload Studio"
-      className="mx-auto flex min-h-[calc(100dvh-3.5rem)] w-full max-w-2xl flex-col justify-center px-3.5 py-3 sm:px-6 sm:py-4"
+      className="mx-auto flex w-full max-w-2xl flex-col justify-center px-3.5 py-2 sm:px-6 sm:py-3"
     >
       <form
         onSubmit={handleSubmit}

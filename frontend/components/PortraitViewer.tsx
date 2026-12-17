@@ -170,8 +170,8 @@ export function PortraitViewer({ slug }: { slug: string }) {
       <div
         className={
           gyroStatus === "needs-permission"
-            ? "pointer-events-none fixed top-4 left-4 z-20 flex max-w-[34vw] items-center gap-2 select-none sm:max-w-[50vw]"
-            : "pointer-events-none fixed top-4 left-4 z-20 flex max-w-[54vw] items-center gap-2 select-none sm:max-w-[60vw]"
+            ? "pointer-events-none fixed top-4 left-4 z-20 flex max-w-[calc(100vw-276px)] items-center gap-2 select-none sm:max-w-[50vw]"
+            : "pointer-events-none fixed top-4 left-4 z-20 flex max-w-[calc(100vw-160px)] items-center gap-2 select-none sm:max-w-[60vw]"
         }
       >
         <LogoMark className="h-3.5 w-auto shrink-0 text-[#d8e0e8]/40" />
