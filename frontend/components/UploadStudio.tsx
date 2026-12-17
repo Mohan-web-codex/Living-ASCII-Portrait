@@ -39,12 +39,21 @@ export function UploadStudio() {
   const [hostLabel, setHostLabel] = useState("domain");
 
   const previewUrlRef = useRef<string | null>(null);
+  const lastWarmupAtRef = useRef<number>(0);
+
+  const warmUpBackend = () => {
+    lastWarmupAtRef.current = Date.now();
+    fetch("/api/health", { cache: "no-store" }).catch(() => {
+      // Ignore silent cold-start warmup errors
+    });
+  };
 
   useEffect(() => {
     if (typeof window !== "undefined" && window.location.host) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setHostLabel(window.location.host);
     }
+    warmUpBackend();
     return () => {
       if (previewUrlRef.current) {
         URL.revokeObjectURL(previewUrlRef.current);
@@ -75,6 +84,10 @@ export function UploadStudio() {
   const handleFileUpload = (files: File[]) => {
     const file = files[0];
     if (!file) return;
+
+    if (Date.now() - lastWarmupAtRef.current > 10 * 60 * 1000) {
+      warmUpBackend();
+    }
 
     revokeCurrentPreview();
     const nextUrl = URL.createObjectURL(file);

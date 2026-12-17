@@ -7,14 +7,16 @@ import { AsciiTorusCanvas } from "@/components/AsciiTorusCanvas";
 import { LogoMark } from "@/components/Navbar";
 import { PixelBlockReveal } from "@/components/PixelBlockReveal";
 
-export type LoaderPhase = "loading" | "wiping";
+export type LoaderPhase = "loading" | "completing" | "wiping";
 
 interface AsciiConversionLoaderProps {
   previewUrl: string | null;
   fileName: string;
   recipientName: string;
   progress: number;
+  elapsedMs: number;
   phase: LoaderPhase;
+  onWipeQuarterReach: () => void;
   onWipeComplete: () => void;
 }
 
@@ -54,28 +56,64 @@ export function AsciiConversionLoader({
   fileName,
   recipientName,
   progress,
+  elapsedMs,
   phase,
+  onWipeQuarterReach,
   onWipeComplete,
 }: AsciiConversionLoaderProps) {
   const clamped = Math.max(0, Math.min(100, Math.round(progress)));
-  const stageText =
-    clamped <= 45 ? "ANALYSING" : clamped <= 85 ? "MAPPING" : "ENCODING";
+  const isCompleting = phase === "completing";
   const isWiping = phase === "wiping";
+
+  const bandText =
+    progress >= 99.5 || isCompleting || isWiping
+      ? "READY"
+      : clamped <= 45
+        ? "ANALYSING"
+        : clamped <= 85
+          ? "MAPPING"
+          : "ENCODING";
+
+  let caption = "Isolating portrait";
+  let showPulsingEllipsis = false;
+  if (isCompleting || isWiping || progress >= 99.5) {
+    caption = "Ready";
+  } else if (elapsedMs >= 9000) {
+    caption = "Waking engine";
+    showPulsingEllipsis = true;
+  } else if (elapsedMs >= 5500) {
+    caption = "Encoding ASCII layers";
+  } else if (elapsedMs >= 2500) {
+    caption = "Mapping eyes & hair";
+  }
+
+  // Softly fade & scale down stage right before/during radial block reveal
+  const stageHidden = isWiping;
 
   return (
     <div
       role="status"
       aria-live="polite"
-      aria-label={`Converting portrait for ${recipientName}: ${clamped}%`}
+      aria-label={`Converting portrait for ${recipientName}: ${clamped}%, ${caption}`}
+      data-progress={progress.toFixed(2)}
+      data-phase={phase}
       className="fixed inset-0 z-[100] flex flex-col items-center justify-center overflow-hidden text-white select-none"
     >
-      {/* Solid black tile layer behind loader content; snaps away tile-by-tile at 100% */}
-      <PixelBlockReveal active={isWiping} onComplete={onWipeComplete} />
+      {/* Silky radial multi-wave dissolve revealing pre-mounted LivingAsciiCanvas */}
+      <PixelBlockReveal
+        active={isWiping}
+        onQuarterReach={onWipeQuarterReach}
+        onComplete={onWipeComplete}
+      />
 
       {/* Unified Center Stage */}
       <div
-        className={`relative z-10 flex w-full max-w-4xl flex-col items-center justify-center gap-5 px-4 transition-opacity duration-150 sm:gap-8 ${
-          isWiping ? "opacity-0" : "opacity-100"
+        className={`relative z-10 flex w-full max-w-4xl flex-col items-center justify-center gap-5 px-4 transition-all duration-300 ease-out sm:gap-8 ${
+          stageHidden
+            ? "scale-[0.96] opacity-0"
+            : isCompleting
+              ? "scale-[0.985] opacity-95"
+              : "scale-100 opacity-100"
         }`}
       >
         {/* Subtle minimal M header mark */}
@@ -102,7 +140,7 @@ export function AsciiConversionLoader({
               easing="ease-in-out"
               effect="scale-wave"
               gap={1}
-              text={stageText}
+              text={bandText}
             />
           </div>
 
@@ -112,13 +150,19 @@ export function AsciiConversionLoader({
           </div>
         </div>
 
-        {/* Minimalist Two-Line Monospace Counter */}
+        {/* Minimalist Monospace Counter + Calm Cross-Fading Micro-Caption */}
         <div className="flex flex-col items-center text-center font-mono">
           <span className="text-xs tracking-wide text-neutral-400 sm:text-sm">
             Loading
           </span>
           <span className="mt-0.5 text-sm font-medium tabular-nums text-white sm:text-base">
             {clamped}%
+          </span>
+          <span className="mt-1.5 min-h-[1rem] text-[11px] tracking-wide text-neutral-400/90 transition-opacity duration-300">
+            {caption}
+            {showPulsingEllipsis && (
+              <span className="inline-block animate-pulse">...</span>
+            )}
           </span>
         </div>
       </div>

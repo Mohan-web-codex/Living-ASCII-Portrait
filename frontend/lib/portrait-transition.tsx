@@ -19,6 +19,7 @@ interface TransitionState {
   active: boolean;
   phase: LoaderPhase;
   progress: number;
+  elapsedMs: number;
   previewUrl: string | null;
   fileName: string;
   recipientName: string;
@@ -32,12 +33,19 @@ interface PortraitTransitionContextValue {
   ) => void;
   consumeCachedPortrait: (slug: string) => PortraitRecord | null;
   notifyPortraitMounted: (slug: string) => void;
+  isWaitingForEntrance: (slug: string) => boolean;
+  subscribeEntranceStart: (cb: () => void) => () => void;
 }
 
 const PortraitTransitionContext =
   createContext<PortraitTransitionContextValue | null>(null);
 
 const CACHE_KEY_PREFIX = "living_ascii_portrait:";
+
+function easeOutCubic(t: number): number {
+  const inv = 1 - Math.max(0, Math.min(1, t));
+  return 1 - inv * inv * inv;
+}
 
 export function PortraitTransitionProvider({
   children,
@@ -49,6 +57,7 @@ export function PortraitTransitionProvider({
     active: false,
     phase: "loading",
     progress: 0,
+    elapsedMs: 0,
     previewUrl: null,
     fileName: "",
     recipientName: "",
@@ -59,7 +68,10 @@ export function PortraitTransitionProvider({
   const progressRafRef = useRef<number>(0);
   const targetSlugRef = useRef<string | null>(null);
   const readySignaledRef = useRef<boolean>(false);
+  const entranceReleasedRef = useRef<boolean>(false);
+  const entranceListenersRef = useRef<Set<() => void>>(new Set());
   const fallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const revokeLoaderPreview = useCallback(() => {
@@ -78,6 +90,10 @@ export function PortraitTransitionProvider({
       clearTimeout(fallbackTimerRef.current);
       fallbackTimerRef.current = null;
     }
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
   }, []);
 
   useEffect(() => {
@@ -87,6 +103,18 @@ export function PortraitTransitionProvider({
       abortRef.current?.abort();
     };
   }, [cleanupTimers, revokeLoaderPreview]);
+
+  const releaseEntrance = useCallback(() => {
+    if (entranceReleasedRef.current) return;
+    entranceReleasedRef.current = true;
+    for (const cb of entranceListenersRef.current) {
+      try {
+        cb();
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }, []);
 
   const beginWipe = useCallback(() => {
     if (fallbackTimerRef.current) {
@@ -104,16 +132,26 @@ export function PortraitTransitionProvider({
     (slug: string) => {
       if (targetSlugRef.current && targetSlugRef.current === slug) {
         readySignaledRef.current = true;
-        // Let the canvas paint 1 frame behind the black tile mask before wiping open
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            beginWipe();
-          });
-        });
+        beginWipe();
       }
     },
     [beginWipe],
   );
+
+  const isWaitingForEntrance = useCallback((slug: string) => {
+    return (
+      Boolean(targetSlugRef.current) &&
+      targetSlugRef.current === slug &&
+      !entranceReleasedRef.current
+    );
+  }, []);
+
+  const subscribeEntranceStart = useCallback((cb: () => void) => {
+    entranceListenersRef.current.add(cb);
+    return () => {
+      entranceListenersRef.current.delete(cb);
+    };
+  }, []);
 
   const consumeCachedPortrait = useCallback(
     (slug: string): PortraitRecord | null => {
@@ -137,6 +175,7 @@ export function PortraitTransitionProvider({
   );
 
   const handleWipeComplete = useCallback(() => {
+    releaseEntrance();
     targetSlugRef.current = null;
     readySignaledRef.current = false;
     revokeLoaderPreview();
@@ -144,11 +183,12 @@ export function PortraitTransitionProvider({
       active: false,
       phase: "loading",
       progress: 0,
+      elapsedMs: 0,
       previewUrl: null,
       fileName: "",
       recipientName: "",
     });
-  }, [revokeLoaderPreview]);
+  }, [releaseEntrance, revokeLoaderPreview]);
 
   const startConversion = useCallback(
     (
@@ -167,23 +207,28 @@ export function PortraitTransitionProvider({
       abortRef.current = controller;
       targetSlugRef.current = null;
       readySignaledRef.current = false;
+      entranceReleasedRef.current = false;
 
       const reducedMotion = window.matchMedia(
         "(prefers-reduced-motion: reduce)",
       ).matches;
-      const minShowcaseMs = reducedMotion ? 450 : 2200;
+      const minShowcaseMs = reducedMotion ? 320 : 1650;
       const startedAt = performance.now();
+      let lastNow = startedAt;
 
+      let displayPct = 0;
       let apiDone = false;
       let apiResult: PortraitRecord | null = null;
       let apiFailed = false;
       let finishStartedAt = 0;
       let finishStartProgress = 0;
+      let completingStarted = false;
 
       setState({
         active: true,
         phase: "loading",
         progress: 0,
+        elapsedMs: 0,
         previewUrl: ownedPreviewUrl,
         fileName: payload.file.name,
         recipientName: payload.recipientName,
@@ -192,40 +237,69 @@ export function PortraitTransitionProvider({
       const tick = (now: number) => {
         if (apiFailed || controller.signal.aborted) return;
 
-        const elapsed = now - startedAt;
+        const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) * 0.001));
+        lastNow = now;
+        const elapsedMs = now - startedAt;
+        const elapsedSec = elapsedMs * 0.001;
 
-        if (!apiDone || elapsed < minShowcaseMs) {
-          // Smooth easing 0% -> 92% while conversion runs / minimum showcase plays
-          const t = Math.min(1, elapsed / minShowcaseMs);
-          const eased = 1 - Math.pow(1 - t, 2.2);
-          const pct = Math.min(92, eased * 92);
-          setState((prev) => ({ ...prev, progress: pct }));
+        if (!apiDone || elapsedMs < minShowcaseMs) {
+          // Asymptotic easing curve:
+          // 0 -> 72% over ~1.8s, 72 -> 90% over ~2.5s, 90 -> 98.4% continuous exponential creep
+          let targetPct: number;
+          if (elapsedSec <= 1.8) {
+            const t1 = Math.min(1, elapsedSec / 1.8);
+            targetPct = 72 * (1 - Math.pow(1 - t1, 2.2));
+            displayPct = Math.max(displayPct, targetPct);
+          } else if (elapsedSec <= 4.3) {
+            const t2 = Math.min(1, (elapsedSec - 1.8) / 2.5);
+            targetPct = 72 + 18 * (1 - Math.pow(1 - t2, 1.6));
+            displayPct = Math.max(displayPct, targetPct);
+          } else {
+            displayPct = Math.max(displayPct, 90);
+            displayPct += (98.4 - displayPct) * (1 - Math.exp(-dt * 0.34));
+          }
+
+          setState((prev) => ({
+            ...prev,
+            progress: Math.min(98.4, displayPct),
+            elapsedMs,
+          }));
           progressRafRef.current = requestAnimationFrame(tick);
           return;
         }
 
         if (finishStartedAt === 0 && apiResult) {
           finishStartedAt = now;
-          const t = Math.min(1, elapsed / minShowcaseMs);
-          finishStartProgress = Math.min(92, (1 - Math.pow(1 - t, 2.2)) * 92);
+          finishStartProgress = Math.min(98.4, displayPct);
           router.prefetch(`/${apiResult.slug}`);
         }
 
-        const rampDur = reducedMotion ? 100 : 320;
+        // Smooth easeOutCubic completion from currentPct -> 100% over ~620ms
+        const rampDur = reducedMotion ? 140 : 620;
         const rampP = Math.min(1, (now - finishStartedAt) / rampDur);
-        const pct = finishStartProgress + (100 - finishStartProgress) * rampP;
-        setState((prev) => ({ ...prev, progress: pct }));
+        const eased = easeOutCubic(rampP);
+        const pct = finishStartProgress + (100 - finishStartProgress) * eased;
+
+        setState((prev) => ({
+          ...prev,
+          phase: rampP >= 1 ? "completing" : "loading",
+          progress: pct,
+          elapsedMs,
+        }));
 
         if (rampP < 1) {
           progressRafRef.current = requestAnimationFrame(tick);
-        } else if (apiResult) {
-          // Progress reached 100%: navigate behind closed #000000 tiles, then wipe open
+        } else if (apiResult && !completingStarted) {
+          completingStarted = true;
           const slug = apiResult.slug;
-          targetSlugRef.current = slug;
-          router.push(`/${slug}`);
-          fallbackTimerRef.current = setTimeout(() => {
-            beginWipe();
-          }, 420);
+          const holdMs = reducedMotion ? 80 : 220;
+          holdTimerRef.current = setTimeout(() => {
+            targetSlugRef.current = slug;
+            router.push(`/${slug}`);
+            fallbackTimerRef.current = setTimeout(() => {
+              beginWipe();
+            }, 1200);
+          }, holdMs);
         }
       };
 
@@ -277,6 +351,7 @@ export function PortraitTransitionProvider({
             active: false,
             phase: "loading",
             progress: 0,
+            elapsedMs: 0,
             previewUrl: null,
             fileName: "",
             recipientName: "",
@@ -297,6 +372,8 @@ export function PortraitTransitionProvider({
         startConversion,
         consumeCachedPortrait,
         notifyPortraitMounted,
+        isWaitingForEntrance,
+        subscribeEntranceStart,
       }}
     >
       {children}
@@ -306,7 +383,9 @@ export function PortraitTransitionProvider({
           fileName={state.fileName}
           recipientName={state.recipientName}
           progress={state.progress}
+          elapsedMs={state.elapsedMs}
           phase={state.phase}
+          onWipeQuarterReach={releaseEntrance}
           onWipeComplete={handleWipeComplete}
         />
       )}
