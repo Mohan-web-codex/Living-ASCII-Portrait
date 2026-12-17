@@ -212,26 +212,42 @@ export function LivingAsciiCanvas({
     const FACE_CY = (data.faceCenter?.[1] ?? 0.39) * SRC_H;
     const leftEye = data.eyes.left;
     const rightEye = data.eyes.right;
-    const EYE_MID_X = ((leftEye.cx + rightEye.cx) * 0.5) * SRC_W;
-    const EYE_MID_Y = ((leftEye.cy + rightEye.cy) * 0.5) * SRC_H;
+    const LEFT_EYE_X = leftEye.cx * SRC_W;
+    const LEFT_EYE_Y = leftEye.cy * SRC_H;
+    const RIGHT_EYE_X = rightEye.cx * SRC_W;
+    const RIGHT_EYE_Y = rightEye.cy * SRC_H;
+    const leftTilt = leftEye.tilt ?? 0;
+    const rightTilt = rightEye.tilt ?? 0;
+    const cosLT = Math.cos(leftTilt);
+    const sinLT = Math.sin(leftTilt);
+    const cosRT = Math.cos(rightTilt);
+    const sinRT = Math.sin(rightTilt);
 
     // Optional detected iris rest coordinates (fallback to wallpaper.js resting center)
     const leftRestU =
-      leftEye.irisCx !== undefined
-        ? clamp((leftEye.irisCx - leftEye.cx) / Math.max(leftEye.rx, 1e-4), -0.25, 0.25)
-        : -0.05;
+      leftEye.restU !== undefined
+        ? clamp(leftEye.restU, -0.35, 0.35)
+        : leftEye.irisCx !== undefined
+          ? clamp((leftEye.irisCx - leftEye.cx) / Math.max(leftEye.rx, 1e-4), -0.35, 0.35)
+          : -0.05;
     const leftRestV =
-      leftEye.irisCy !== undefined
-        ? clamp((leftEye.irisCy - leftEye.cy) / Math.max(leftEye.ry, 1e-4), -0.25, 0.25)
-        : -0.04;
+      leftEye.restV !== undefined
+        ? clamp(leftEye.restV, -0.35, 0.35)
+        : leftEye.irisCy !== undefined
+          ? clamp((leftEye.irisCy - leftEye.cy) / Math.max(leftEye.ry, 1e-4), -0.35, 0.35)
+          : -0.04;
     const rightRestU =
-      rightEye.irisCx !== undefined
-        ? clamp((rightEye.irisCx - rightEye.cx) / Math.max(rightEye.rx, 1e-4), -0.25, 0.25)
-        : -0.05;
+      rightEye.restU !== undefined
+        ? clamp(rightEye.restU, -0.35, 0.35)
+        : rightEye.irisCx !== undefined
+          ? clamp((rightEye.irisCx - rightEye.cx) / Math.max(rightEye.rx, 1e-4), -0.35, 0.35)
+          : -0.05;
     const rightRestV =
-      rightEye.irisCy !== undefined
-        ? clamp((rightEye.irisCy - rightEye.cy) / Math.max(rightEye.ry, 1e-4), -0.25, 0.25)
-        : -0.04;
+      rightEye.restV !== undefined
+        ? clamp(rightEye.restV, -0.35, 0.35)
+        : rightEye.irisCy !== undefined
+          ? clamp((rightEye.irisCy - rightEye.cy) / Math.max(rightEye.ry, 1e-4), -0.35, 0.35)
+          : -0.04;
 
     const bounds = data.subjectBounds ?? [0.12, 0.04, 0.88, 1.0];
     const subLeft = bounds[0] * SRC_W;
@@ -288,6 +304,8 @@ export function LivingAsciiCanvas({
     const curVelY = new Float32Array(N);
 
     const hairEdgeIndices: number[] = [];
+    const leftEyeLums: number[] = [];
+    const rightEyeLums: number[] = [];
 
     for (let i = 0; i < N; i++) {
       const cell = rawCells[i];
@@ -314,6 +332,10 @@ export function LivingAsciiCanvas({
       if (reg === R_EYE_L || reg === R_EYE_R) {
         eyeU[i] = uOrEdge / 100;
         eyeV[i] = vInt / 100;
+        if (lum > 70) {
+          if (reg === R_EYE_L) leftEyeLums.push(lum);
+          else rightEyeLums.push(lum);
+        }
       } else if (reg === R_HAIR && uOrEdge === 1) {
         isHairEdge[i] = 1;
         hairEdgeIndices.push(i);
@@ -338,6 +360,19 @@ export function LivingAsciiCanvas({
       fallDriftX[i] = (r1 - 0.5) * 56;
       floatHold[i] = r3 > 0.76 ? 0.14 + (r3 - 0.76) * 0.72 : 0;
     }
+
+    const pickScleraLum = (samples: number[]): number => {
+      if (samples.length === 0) return 152;
+      samples.sort((a, b) => a - b);
+      const p75 = samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.75))];
+      return clamp(p75, 112, 198);
+    };
+    const leftScleraLum = pickScleraLum(leftEyeLums);
+    const rightScleraLum = pickScleraLum(rightEyeLums);
+
+    // Coherent per-strand air-wake accumulator (0..15) so adjacent hair strands part like silk
+    const strandWakeX = new Float32Array(16);
+    const strandWakeY = new Float32Array(16);
 
     const bucketChar = Array.from({ length: BUCKETS }, () => new Uint8Array(N));
     const bucketX = Array.from({ length: BUCKETS }, () => new Float32Array(N));
@@ -549,6 +584,8 @@ export function LivingAsciiCanvas({
     const cursor = {
       sx: -9999,
       sy: -9999,
+      smoothSx: -9999,
+      smoothSy: -9999,
       px: -9999,
       py: -9999,
       prevPx: -9999,
@@ -557,6 +594,7 @@ export function LivingAsciiCanvas({
       vy: 0,
       speed: 0,
       active: false,
+      presence: 0, // 0 -> 1 over ~140ms on enter, 1 -> 0 over ~420ms on leave
       isTouch: false,
       idleTime: 10,
       rippleCooldown: 0,
@@ -564,17 +602,23 @@ export function LivingAsciiCanvas({
       onMove(clientX: number, clientY: number, isTouch = false) {
         this.sx = clientX;
         this.sy = clientY;
+        if (this.smoothSx < -5000) {
+          this.smoothSx = clientX;
+          this.smoothSy = clientY;
+        }
         this.active = true;
         this.isTouch = isTouch;
         this.idleTime = 0;
       },
 
-      onLeave() {
+      onLeave(keepTouchMomentum = false) {
         this.active = false;
         this.isTouch = false;
-        this.vx = 0;
-        this.vy = 0;
-        this.speed = 0;
+        if (!keepTouchMomentum) {
+          this.vx *= 0.45;
+          this.vy *= 0.45;
+          this.speed = Math.hypot(this.vx, this.vy);
+        }
       },
 
       update(dt: number) {
@@ -582,43 +626,62 @@ export function LivingAsciiCanvas({
         this.rippleCooldown = Math.max(0, this.rippleCooldown - dt);
 
         if (this.active) {
-          const newPx = camera.screenToPortraitX(this.sx);
-          const newPy = camera.screenToPortraitY(this.sy);
-          if (this.prevPx < -5000) {
-            this.prevPx = newPx;
-            this.prevPy = newPy;
+          // Smooth 140ms presence ramp-in + low-pass screen/portrait coordinate filter
+          this.presence = Math.min(1, this.presence + dt / 0.14);
+          const posFilter = 1 - Math.exp(-dt * 18.0);
+          this.smoothSx += (this.sx - this.smoothSx) * posFilter;
+          this.smoothSy += (this.sy - this.smoothSy) * posFilter;
+
+          const targetPx = camera.screenToPortraitX(this.smoothSx);
+          const targetPy = camera.screenToPortraitY(this.smoothSy);
+          if (this.px < -5000) {
+            this.px = targetPx;
+            this.py = targetPy;
+            this.prevPx = targetPx;
+            this.prevPy = targetPy;
+          } else {
+            this.px += (targetPx - this.px) * posFilter;
+            this.py += (targetPy - this.py) * posFilter;
           }
-          const rawVx = (newPx - this.prevPx) / Math.max(dt, 0.008);
-          const rawVy = (newPy - this.prevPy) / Math.max(dt, 0.008);
-          const damp = 1 - Math.exp(-dt * 12);
-          this.vx += (clamp(rawVx, -900, 900) - this.vx) * damp;
-          this.vy += (clamp(rawVy, -900, 900) - this.vy) * damp;
+
+          const rawVx = (this.px - this.prevPx) / Math.max(dt, 0.008);
+          const rawVy = (this.py - this.prevPy) / Math.max(dt, 0.008);
+          const velFilter = 1 - Math.exp(-dt * 14.0);
+          this.vx += (clamp(rawVx, -900, 900) - this.vx) * velFilter;
+          this.vy += (clamp(rawVy, -900, 900) - this.vy) * velFilter;
           this.speed = Math.hypot(this.vx, this.vy);
-          this.px = newPx;
-          this.py = newPy;
-          this.prevPx = newPx;
-          this.prevPy = newPy;
+          this.prevPx = this.px;
+          this.prevPy = this.py;
 
           if (this.speed > 55 && this.rippleCooldown <= 0) {
             if (ripples.length >= MAX_RIPPLES) ripples.shift();
             ripples.push({
-              x: newPx,
-              y: newPy,
+              x: this.px,
+              y: this.py,
               radius: 10,
-              maxRadius: 95 + Math.min(85, this.speed * 0.14),
+              maxRadius: 100 + Math.min(85, this.speed * 0.14),
               strength: Math.min(1.0, 0.35 + this.speed / 480),
               age: 0,
-              life: 0.95,
+              life: 0.98,
             });
             this.rippleCooldown = 0.11;
           }
         } else {
-          const decay = Math.exp(-dt * 7);
+          // Graceful ~420ms presence fade-out & momentum decay
+          this.presence = Math.max(0, this.presence - dt / 0.42);
+          const decay = Math.exp(-dt * 5.2);
           this.vx *= decay;
           this.vy *= decay;
           this.speed *= decay;
-          this.prevPx = -9999;
-          this.prevPy = -9999;
+          if (this.presence > 0.01 && this.px > -5000) {
+            this.px += this.vx * dt * 0.25;
+            this.py += this.vy * dt * 0.25;
+          } else {
+            this.prevPx = -9999;
+            this.prevPy = -9999;
+            this.smoothSx = -9999;
+            this.smoothSy = -9999;
+          }
         }
 
         for (let r = ripples.length - 1; r >= 0; r--) {
@@ -635,7 +698,7 @@ export function LivingAsciiCanvas({
     };
 
     // =========================================================================
-    // 5. LAYER 2: REALISTIC ALMOND ASCII EYES (BLINKING + GAZE TRACKING)
+    // 5. LAYER 2: PER-EYE VECTOR TRACKING, CONVERGENCE & ALMOND BLINKING
     // =========================================================================
     const eyeSystem = {
       blink: 0,
@@ -645,16 +708,36 @@ export function LivingAsciiCanvas({
       doubleBlinkPending: false,
       forcedBlink: null as number | null,
 
-      gazeX: 0,
-      gazeY: 0,
-      targetGazeX: 0,
-      targetGazeY: 0,
+      gazeLX: 0,
+      gazeLY: 0,
+      gazeRX: 0,
+      gazeRY: 0,
+      velLX: 0,
+      velLY: 0,
+      velRX: 0,
+      velRY: 0,
+      targetLX: 0,
+      targetLY: 0,
+      targetRX: 0,
+      targetRY: 0,
       idleSaccadeTimer: 2.2,
       idleTargetX: 0,
       idleTargetY: 0,
       shimmerPulse: 0,
 
-      update(dt: number, elapsed: number) {
+      triggerSoftBlink() {
+        if (this.forcedBlink === null && this.blinkState === "idle") {
+          this.blinkState = "closing";
+          this.blinkTimer = 0;
+        }
+      },
+
+      update(dt: number, elapsed: number, faceBx: number, faceBy: number) {
+        const cursorActiveWeight =
+          cursor.presence > 0.02
+            ? cursor.presence * clamp(1 - cursor.idleTime / 4.5, 0, 1)
+            : 0;
+
         if (this.forcedBlink !== null) {
           this.blink = this.forcedBlink;
         } else if (elapsed > 4.6) {
@@ -694,6 +777,10 @@ export function LivingAsciiCanvas({
               if (this.doubleBlinkPending) {
                 this.doubleBlinkPending = false;
                 this.nextBlinkIn = 0.19 + Math.random() * 0.11;
+              } else if (cursorActiveWeight > 0.35 && cursor.speed > 25) {
+                // Slightly lower random blink rate while actively tracking moving cursor
+                this.nextBlinkIn = 4.0 + Math.random() * 4.5;
+                this.doubleBlinkPending = Math.random() < 0.12;
               } else {
                 this.nextBlinkIn = 2.7 + Math.random() * 3.7;
                 this.doubleBlinkPending = Math.random() < 0.17;
@@ -705,37 +792,93 @@ export function LivingAsciiCanvas({
         this.idleSaccadeTimer -= dt;
         if (this.idleSaccadeTimer <= 0) {
           this.idleSaccadeTimer = 2.2 + Math.random() * 3.6;
-          this.idleTargetX = (Math.random() - 0.5) * 0.14;
-          this.idleTargetY = (Math.random() - 0.5) * 0.08;
+          this.idleTargetX = (Math.random() - 0.5) * 0.13;
+          this.idleTargetY = (Math.random() - 0.5) * 0.075;
         }
 
-        const cursorActiveWeight = cursor.active
-          ? clamp(1 - cursor.idleTime / 4.5, 0, 1)
-          : 0;
-        if (cursorActiveWeight > 0.02 && elapsed > 4.2) {
-          const dx = cursor.px - EYE_MID_X;
-          const dy = cursor.py - EYE_MID_Y;
-          const cx = Math.atan(dx / 155) * (2 / Math.PI) * 0.27;
-          const cy = Math.atan(dy / 135) * (2 / Math.PI) * 0.17;
-          this.targetGazeX =
-            cx * cursorActiveWeight + this.idleTargetX * (1 - cursorActiveWeight);
-          this.targetGazeY =
-            cy * cursorActiveWeight + this.idleTargetY * (1 - cursorActiveWeight);
+        if (cursorActiveWeight > 0.02 && elapsed > 4.2 && cursor.smoothSx > -5000) {
+          // Independent per-eye screen-projected centers -> smoothed cursor position
+          const s = camera.scale;
+          const ox = camera.offsetX;
+          const oy = camera.offsetY;
+          const eyeLSx = ox + (LEFT_EYE_X + faceBx) * s;
+          const eyeLSy = oy + (LEFT_EYE_Y + faceBy) * s;
+          const eyeRSx = ox + (RIGHT_EYE_X + faceBx) * s;
+          const eyeRSy = oy + (RIGHT_EYE_Y + faceBy) * s;
+          const midSx = (eyeLSx + eyeRSx) * 0.5;
+          const midSy = (eyeLSy + eyeRSy) * 0.5;
+
+          const normX = Math.max(85, 145 * s);
+          const normY = Math.max(75, 125 * s);
+
+          // Rotate delta vector by -eye.tilt into local almond axes
+          const dxL = cursor.smoothSx - eyeLSx;
+          const dyL = cursor.smoothSy - eyeLSy;
+          const ldx = dxL * cosLT + dyL * sinLT;
+          const ldy = -dxL * sinLT + dyL * cosLT;
+
+          const dxR = cursor.smoothSx - eyeRSx;
+          const dyR = cursor.smoothSy - eyeRSy;
+          const rdx = dxR * cosRT + dyR * sinRT;
+          const rdy = -dxR * sinRT + dyR * cosRT;
+
+          // Subtle binocular convergence when cursor hovers close to face/nose bridge
+          const distMid = Math.hypot(cursor.smoothSx - midSx, cursor.smoothSy - midSy);
+          const conv = (1 - smoothstep(38 * s, 185 * s, distMid)) * 0.045;
+
+          const gxL = clamp(
+            Math.atan(ldx / normX) * (2 / Math.PI) * 0.27 + conv,
+            -0.27,
+            0.27,
+          );
+          const gyL = clamp(
+            Math.atan(ldy / normY) * (2 / Math.PI) * 0.17,
+            -0.17,
+            0.17,
+          );
+          const gxR = clamp(
+            Math.atan(rdx / normX) * (2 / Math.PI) * 0.27 - conv,
+            -0.27,
+            0.27,
+          );
+          const gyR = clamp(
+            Math.atan(rdy / normY) * (2 / Math.PI) * 0.17,
+            -0.17,
+            0.17,
+          );
+
+          this.targetLX = gxL * cursorActiveWeight + this.idleTargetX * (1 - cursorActiveWeight);
+          this.targetLY = gyL * cursorActiveWeight + this.idleTargetY * (1 - cursorActiveWeight);
+          this.targetRX = gxR * cursorActiveWeight + this.idleTargetX * (1 - cursorActiveWeight);
+          this.targetRY = gyR * cursorActiveWeight + this.idleTargetY * (1 - cursorActiveWeight);
         } else if (
           gyroRef.current.active &&
           (gyroEnabledRef.current || gyroAutoRef.current) &&
           elapsed > 4.2
         ) {
-          this.targetGazeX = gyroRef.current.gazeX;
-          this.targetGazeY = gyroRef.current.gazeY;
+          this.targetLX = gyroRef.current.gazeX;
+          this.targetLY = gyroRef.current.gazeY;
+          this.targetRX = gyroRef.current.gazeX;
+          this.targetRY = gyroRef.current.gazeY;
         } else {
-          this.targetGazeX = this.idleTargetX;
-          this.targetGazeY = this.idleTargetY;
+          this.targetLX = this.idleTargetX;
+          this.targetLY = this.idleTargetY;
+          this.targetRX = this.idleTargetX;
+          this.targetRY = this.idleTargetY;
         }
 
-        const lerpRate = 1 - Math.exp(-dt * 5.8);
-        this.gazeX += (this.targetGazeX - this.gazeX) * lerpRate;
-        this.gazeY += (this.targetGazeY - this.gazeY) * lerpRate;
+        // Two-stage eye-muscle filter: crisp initial saccade + silky exponential settle
+        const eyeStiff = 46.0;
+        const eyeDamp = Math.exp(-dt * 13.0);
+        this.velLX = (this.velLX + (this.targetLX - this.gazeLX) * eyeStiff * dt) * eyeDamp;
+        this.velLY = (this.velLY + (this.targetLY - this.gazeLY) * eyeStiff * dt) * eyeDamp;
+        this.velRX = (this.velRX + (this.targetRX - this.gazeRX) * eyeStiff * dt) * eyeDamp;
+        this.velRY = (this.velRY + (this.targetRY - this.gazeRY) * eyeStiff * dt) * eyeDamp;
+
+        this.gazeLX = clamp(this.gazeLX + this.velLX * dt, -0.28, 0.28);
+        this.gazeLY = clamp(this.gazeLY + this.velLY * dt, -0.18, 0.18);
+        this.gazeRX = clamp(this.gazeRX + this.velRX * dt, -0.28, 0.28);
+        this.gazeRY = clamp(this.gazeRY + this.velRY * dt, -0.18, 0.18);
 
         this.shimmerPulse =
           0.5 + 0.5 * Math.sin(elapsed * 2.15) * Math.cos(elapsed * 0.87 + 0.5);
@@ -745,8 +888,12 @@ export function LivingAsciiCanvas({
         const u = eyeU[i];
         const v = eyeV[i];
         const b = this.blink;
+        const gx = isLeft ? this.gazeLX : this.gazeRX;
+        const gy = isLeft ? this.gazeLY : this.gazeRY;
 
-        const lidTop = -1.06 + b * 1.76;
+        // Upper-eyelid follows vertical gaze naturally (raises slightly looking up, lowers looking down)
+        const lidFollow = gy < 0 ? gy * 0.10 : gy * 0.14;
+        const lidTop = -1.06 + lidFollow + b * (1.76 - lidFollow);
         const lidBot = 1.06 - b * 0.18;
 
         const dome = Math.cos(u * 1.25) * 34 + Math.sin((v + 0.55) * 1.25) * 24;
@@ -773,11 +920,9 @@ export function LivingAsciiCanvas({
         }
 
         let lum = origLum;
-        const gx = this.gazeX;
-        const gy = this.gazeY;
-
         const restU = isLeft ? leftRestU : rightRestU;
         const restV = isLeft ? leftRestV : rightRestV;
+        const scleraRef = isLeft ? leftScleraLum : rightScleraLum;
         const irisRU = 0.42;
         const irisRV = 0.66;
 
@@ -791,14 +936,18 @@ export function LivingAsciiCanvas({
         const mNew = 1 - smoothstep(0.55, 1.15, dNew);
 
         const deltaIris = mNew - mRest;
-        lum -= deltaIris * 128;
+        lum -= deltaIris * 124;
 
+        // Smooth blend with sampled bright sclera percentile (no harsh artificial white patch)
         if (deltaIris < -0.08) {
-          lum = Math.max(lum, 138 + -deltaIris * 58);
+          const vacWeight = clamp((-deltaIris - 0.08) * 0.72, 0, 0.72);
+          const targetSclera = Math.max(lum, scleraRef);
+          lum = lum * (1 - vacWeight) + targetSclera * vacWeight;
         }
 
-        const catchU = restU + gx + 0.18;
-        const catchV = restV + gy - 0.22;
+        // Specular catchlight with subtle corneal parallax (0.78x slower than iris rim)
+        const catchU = restU + gx * 0.78 + 0.18;
+        const catchV = restV + gy * 0.78 - 0.22;
         const dCatch = Math.hypot((u - catchU) / 0.25, (v - catchV) / 0.36);
         const catchAmt = (1 - smoothstep(0.0, 1.0, dCatch)) * (1 - b);
 
@@ -821,15 +970,20 @@ export function LivingAsciiCanvas({
     const onPointerDown = (e: PointerEvent) => {
       const isTouch = e.pointerType === "touch";
       cursor.onMove(e.clientX, e.clientY, isTouch);
+      const pxDown = camera.screenToPortraitX(e.clientX);
+      const pyDown = camera.screenToPortraitY(e.clientY);
+      if (Math.hypot(pxDown - FACE_CX, pyDown - FACE_CY) < faceBoxW * 0.95) {
+        eyeSystem.triggerSoftBlink();
+      }
       if (ripples.length >= MAX_RIPPLES) ripples.shift();
       ripples.push({
-        x: camera.screenToPortraitX(e.clientX),
-        y: camera.screenToPortraitY(e.clientY),
+        x: pxDown,
+        y: pyDown,
         radius: 8,
-        maxRadius: 155,
+        maxRadius: 160,
         strength: 1.0,
         age: 0,
-        life: 1.1,
+        life: 1.15,
       });
     };
 
@@ -840,12 +994,12 @@ export function LivingAsciiCanvas({
 
     const onPointerUp = (e: PointerEvent) => {
       if (e.pointerType === "touch") {
-        cursor.onLeave();
+        cursor.onLeave(true);
       }
     };
 
     const onPointerLeave = () => {
-      cursor.onLeave();
+      cursor.onLeave(false);
     };
 
     const onResize = () => camera.resize();
@@ -904,7 +1058,7 @@ export function LivingAsciiCanvas({
 
     const renderFrame = (now: number) => {
       const rawDt = (now - lastTime) * 0.001;
-      const dt = clamp(rawDt, 0.001, 0.05);
+      const dt = clamp(rawDt, 0.001, 0.033);
       lastTime = now;
       frameTimeEmaMs = frameTimeEmaMs * 0.9 + rawDt * 1000 * 0.1;
 
@@ -918,10 +1072,6 @@ export function LivingAsciiCanvas({
               ? 0
               : (now - startTime) * 0.001;
 
-      camera.update(elapsed);
-      cursor.update(dt);
-      eyeSystem.update(dt, elapsed);
-
       const wind = computeWindState(elapsed);
       const hairFlowStrength = reduced ? 0 : smoothstep(0.6, 5.4, elapsed);
       const liveRamp = reduced ? 0 : smoothstep(3.8, 6.2, elapsed);
@@ -931,6 +1081,16 @@ export function LivingAsciiCanvas({
       const faceBreathY = Math.sin(breathPhase - 0.55) * 0.28 * liveRamp;
       const faceBreathX = Math.sin(elapsed * 0.42) * 0.16 * liveRamp;
 
+      camera.update(elapsed);
+      cursor.update(dt);
+      eyeSystem.update(dt, elapsed, faceBreathX, faceBreathY);
+
+      const wakeDecay = Math.exp(-dt * 7.5);
+      for (let s = 0; s < 16; s++) {
+        strandWakeX[s] *= wakeDecay;
+        strandWakeY[s] *= wakeDecay;
+      }
+
       bucketCnt.fill(0);
       morphCnt.fill(0);
       glowCnt = 0;
@@ -939,11 +1099,13 @@ export function LivingAsciiCanvas({
       const offX = camera.offsetX;
       const offY = camera.offsetY;
       const interactRamp = reduced ? 0 : smoothstep(2.5, 5.2, elapsed);
-      const curRadius = 96;
+      const curRadius = 98;
       const curRadiusSq = curRadius * curRadius;
 
-      const springK = 28.0;
-      const damping = Math.exp(-dt * 7.8);
+      const subSteps = dt > 0.018 ? 2 : 1;
+      const subDt = dt / subSteps;
+      const springK = 22.0;
+      const damping = Math.exp(-subDt * 6.8);
       let frameMaxDispPx = 0;
       const allowMorph = !reduced && frameTimeEmaMs < 26;
       let activeMorphDraws = 0;
@@ -1180,7 +1342,7 @@ export function LivingAsciiCanvas({
           charIdx = morphFrac >= 0.5 ? idx1 : idx0;
         }
 
-        // ---- LAYER 5: INTERACTIVE CURSOR/TOUCH DISPLACEMENT & RIPPLES ----
+        // ---- LAYER 5: INTERACTIVE CURSOR/TOUCH DISPLACEMENT & GAUSSIAN RIPPLES ----
         let forceX = 0;
         let forceY = 0;
         let rippleGlint = 0;
@@ -1189,13 +1351,15 @@ export function LivingAsciiCanvas({
           const resp =
             reg === R_HAIR
               ? 1.72
-              : reg === R_EYE_L || reg === R_EYE_R || reg === R_BINDI
-                ? 0.24
-                : reg === R_FACE
-                  ? 0.42
-                  : 0.92;
+              : reg === R_EYE_L || reg === R_EYE_R
+                ? 0.08
+                : reg === R_BINDI
+                  ? 0.20
+                  : reg === R_FACE
+                    ? 0.40
+                    : 0.92;
 
-          if (cursor.active) {
+          if (cursor.presence > 0.01 && cursor.px > -5000) {
             const dx = px - cursor.px;
             const dy = py - cursor.py;
             const d2 = dx * dx + dy * dy;
@@ -1203,56 +1367,77 @@ export function LivingAsciiCanvas({
               const dist = Math.sqrt(d2);
               const falloff = 1 - dist / curRadius;
               const smoothF = falloff * falloff * (3 - 2 * falloff);
+              const env = smoothF * cursor.presence * interactRamp;
               const nx = dx / dist;
               const ny = dy / dist;
 
-              const push = 310 * smoothF * resp * interactRamp;
+              const push = 290 * env * resp;
               forceX += nx * push - ny * push * 0.16;
               forceY += ny * push + nx * push * 0.16;
 
-              if (reg === R_HAIR && cursor.speed > 12) {
-                const drag = smoothF * 0.52 * hairWeight[i] * interactRamp;
-                forceX += cursor.vx * drag;
-                forceY += cursor.vy * drag;
+              if (reg === R_HAIR && cursor.speed > 10) {
+                const drag = env * 0.52 * hairWeight[i];
+                const dVx = cursor.vx * drag;
+                const dVy = cursor.vy * drag;
+                forceX += dVx;
+                forceY += dVy;
+                const hsIdx = hairStrand[i] & 15;
+                strandWakeX[hsIdx] = clamp(strandWakeX[hsIdx] + dVx * 0.015, -48, 48);
+                strandWakeY[hsIdx] = clamp(strandWakeY[hsIdx] + dVy * 0.015, -36, 36);
               }
 
-              rippleGlint += smoothF * 28 * resp;
+              rippleGlint += env * 26 * resp;
             }
           }
 
+          // Coherent hair-strand coupling so nearby strands part smoothly like silk
+          if (reg === R_HAIR) {
+            const hsIdx = hairStrand[i] & 15;
+            forceX += strandWakeX[hsIdx] * hairWeight[i] * interactRamp;
+            forceY += strandWakeY[hsIdx] * hairWeight[i] * interactRamp;
+          }
+
+          // Soft Gaussian bell ripples (bandWidth = 32)
           for (let r = 0; r < ripples.length; r++) {
             const rp = ripples[r];
             const dx = px - rp.x;
             const dy = py - rp.y;
             const dist = Math.hypot(dx, dy);
             const band = Math.abs(dist - rp.radius);
-            if (band < 26 && dist > 1) {
-              const wave = Math.cos((band / 26) * Math.PI * 0.5);
-              const env = (1 - rp.age / rp.life) * rp.strength * wave * wave;
+            if (band < 32 && dist > 1) {
+              const wave = Math.exp(-(band * band) / (2 * 11.5 * 11.5));
+              const env = (1 - rp.age / rp.life) * rp.strength * wave;
               const nx = dx / dist;
               const ny = dy / dist;
-              const rPush = 240 * env * resp * interactRamp;
+              const rPush = 230 * env * resp * interactRamp;
               forceX += nx * rPush;
               forceY += ny * rPush;
-              rippleGlint += env * 34;
+              rippleGlint += env * 32;
             }
           }
         }
 
-        const vx = (curVelX[i] + (forceX - curOffX[i] * springK) * dt) * damping;
-        const vy = (curVelY[i] + (forceY - curOffY[i] * springK) * dt) * damping;
-        let ox = curOffX[i] + vx * dt;
-        let oy = curOffY[i] + vy * dt;
+        let vx = curVelX[i];
+        let vy = curVelY[i];
+        let ox = curOffX[i];
+        let oy = curOffY[i];
+        for (let step = 0; step < subSteps; step++) {
+          vx = (vx + (forceX - ox * springK) * subDt) * damping;
+          vy = (vy + (forceY - oy * springK) * subDt) * damping;
+          ox += vx * subDt;
+          oy += vy * subDt;
+        }
 
         const maxDisp =
           reg === R_HAIR
             ? 34
-            : reg === R_FACE ||
-                reg === R_EYE_L ||
-                reg === R_EYE_R ||
-                reg === R_BINDI
-              ? 7.5
-              : 20;
+            : reg === R_EYE_L || reg === R_EYE_R
+              ? 2.8
+              : reg === R_BINDI
+                ? 5.0
+                : reg === R_FACE
+                  ? 7.5
+                  : 20;
         const dMag = Math.hypot(ox, oy);
         if (dMag > maxDisp) {
           const s = maxDisp / dMag;
@@ -1270,6 +1455,12 @@ export function LivingAsciiCanvas({
 
         const dispPx = dMag * scale;
         if (dispPx > frameMaxDispPx) frameMaxDispPx = dispPx;
+
+        // Delicate silver luminance sheen along parted hair wave crests
+        if (reg === R_HAIR && dMag > 1.5 && charIdx > 0) {
+          lum = clamp(lum + dMag * 1.15 * hairW, 0, 255);
+          extraGlow += Math.min(0.28, dMag * 0.012 * hairW);
+        }
 
         if (rippleGlint > 0.5 && charIdx > 0) {
           lum = clamp(lum + rippleGlint, 0, 255);
@@ -1403,6 +1594,8 @@ export function LivingAsciiCanvas({
           const p = cycle / 0.68;
           const arc = Math.sin(p * Math.PI);
           const arcSmooth = arc * arc;
+          const loopFade =
+            smoothstep(0.0, 0.16, p) * (1 - smoothstep(0.84, 1.0, p));
 
           const px =
             baseX[hi] +
@@ -1417,7 +1610,7 @@ export function LivingAsciiCanvas({
           const sy = offY + py * scale;
           if (sx < -20 || sx > vw + 20 || sy < -20 || sy > vh + 20) continue;
 
-          const lum = (92 + 78 * arc) * strayRamp;
+          const lum = (92 + 78 * arc) * strayRamp * loopFade;
           if (lum < 22) continue;
 
           const bIdx = clamp(
@@ -1544,7 +1737,7 @@ export function LivingAsciiCanvas({
         cursor.onMove(x, y, false);
       },
       clearCursor() {
-        cursor.onLeave();
+        cursor.onLeave(false);
       },
       getStats() {
         return {
@@ -1553,8 +1746,13 @@ export function LivingAsciiCanvas({
           baseScale: camera.baseScale,
           zoomProgress: camera.zoomProgress,
           blink: eyeSystem.blink,
-          gazeX: eyeSystem.gazeX,
-          gazeY: eyeSystem.gazeY,
+          gazeX: (eyeSystem.gazeLX + eyeSystem.gazeRX) * 0.5,
+          gazeY: (eyeSystem.gazeLY + eyeSystem.gazeRY) * 0.5,
+          gazeLX: eyeSystem.gazeLX,
+          gazeLY: eyeSystem.gazeLY,
+          gazeRX: eyeSystem.gazeRX,
+          gazeRY: eyeSystem.gazeRY,
+          cursorPresence: cursor.presence,
           maxDispPx: lastMaxDispPx,
           ripples: ripples.length,
         };
