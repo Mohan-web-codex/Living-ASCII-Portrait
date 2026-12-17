@@ -14,10 +14,39 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+
 export const metadata: Metadata = {
+  ...(siteUrl ? { metadataBase: new URL(siteUrl) } : {}),
   title: "Living ASCII — Portrait Studio",
   description:
     "Transform any portrait into a living, interactive ASCII digital artwork with a unique shareable link.",
+  icons: {
+    icon: [{ url: "/icon.svg", type: "image/svg+xml" }],
+    shortcut: ["/icon.svg"],
+    apple: ["/icon.svg"],
+  },
+  openGraph: {
+    title: "Living ASCII — Portrait Studio",
+    description:
+      "Transform any portrait into a living, interactive ASCII digital artwork with a unique shareable link.",
+    type: "website",
+    images: [
+      {
+        url: "/icon.svg",
+        width: 512,
+        height: 512,
+        alt: "Living ASCII geometric M emblem",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary",
+    title: "Living ASCII — Portrait Studio",
+    description:
+      "Transform any portrait into a living, interactive ASCII digital artwork with a unique shareable link.",
+    images: ["/icon.svg"],
+  },
 };
 
 export const viewport: Viewport = {
