@@ -18,10 +18,16 @@ except ImportError:  # pragma: no cover
     BaseOptions = None
     mp_vision = None
 
-# Exact 19-character density ramp matching legacy/build_portrait_data.py & LivingAsciiCanvas
+# Exact 19-character density ramp & 220x92 / 1024x576 canvas matching build_portrait_data.py & wallpaper.js
 RAMP = " .,:;-~=+*!?#%@08&$"
+COLS = 220
+ROWS = 92
+CANVAS_W = 1024
+CANVAS_H = 576
+CELL_W = CANVAS_W / COLS
+CELL_H = CANVAS_H / ROWS
 
-# Region identifiers matching legacy/wallpaper.js
+# Region identifiers matching build_portrait_data.py & wallpaper.js
 R_HAIR = 1
 R_FACE = 2
 R_EYE_L = 3
@@ -125,9 +131,57 @@ def get_active_vision_backend() -> str:
     return "opencv"
 
 
+def _point_in_poly(x: float, y: float, poly: List[Tuple[float, float]]) -> bool:
+    inside = False
+    n = len(poly)
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / (yj - yi + 1e-9) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _dist_to_poly_edges(x: float, y: float, poly: List[Tuple[float, float]]) -> float:
+    min_d = 1e9
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        dx, dy = x2 - x1, y2 - y1
+        l2 = dx * dx + dy * dy
+        if l2 < 1e-9:
+            d = math.hypot(x - x1, y - y1)
+        else:
+            t = max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / l2))
+            d = math.hypot(x - (x1 + t * dx), y - (y1 + t * dy))
+        if d < min_d:
+            min_d = d
+    return min_d
+
+
+def _build_face_poly(face_box: Dict[str, float]) -> List[Tuple[float, float]]:
+    """Construct a smooth 18-point elliptical/jaw-tapered FACE_POLY around face_box."""
+    fx, fy, fw, fh = face_box["x"], face_box["y"], face_box["w"], face_box["h"]
+    cx = fx + fw * 0.5
+    cy = fy + fh * 0.5
+    poly: List[Tuple[float, float]] = []
+    for k in range(18):
+        theta = -math.pi * 0.5 + (2.0 * math.pi * k) / 18.0
+        sin_t = math.sin(theta)
+        # Taper slightly along the lower jawline while keeping cheeks/temples full
+        taper = 1.0 - 0.14 * max(0.0, sin_t)
+        rx = fw * 0.50 * taper
+        ry = fh * 0.52
+        poly.append((cx + rx * math.cos(theta), cy + ry * sin_t))
+    return poly
+
+
 def _eye_local_coords(
     x: float, y: float, cx: float, cy: float, rx: float, ry: float, tilt: float = 0.0
-) -> Tuple[float, float, float] | None:
+) -> Optional[Tuple[float, float, float]]:
     dx = x - cx
     dy = y - cy
     ct, st = math.cos(tilt), math.sin(tilt)
@@ -181,23 +235,6 @@ def _decode_rgb(image_bytes: bytes) -> Tuple[np.ndarray, int, int]:
     return np.asarray(rgb, dtype=np.uint8), work_w, work_h
 
 
-def _choose_grid_dimensions(w: int, h: int) -> Tuple[int, int]:
-    """
-    Use cellAspect ~ 0.50-0.54 matching physical monospace glyph width/height ratio,
-    while keeping columns in ~185-220 for razor-sharp facial and hair detail.
-    """
-    char_aspect = 0.52
-    if w >= h:
-        cols = 220 if (w / max(h, 1)) >= 1.35 else 208
-        rows = int(round(cols * (h / w) * char_aspect))
-        rows = max(68, min(140, rows))
-    else:
-        cols = 192
-        rows = int(round(cols * (h / w) * char_aspect))
-        rows = max(96, min(160, rows))
-    return cols, rows
-
-
 def _refine_dark_pupil_bounded(
     gray: np.ndarray,
     init_cx: float,
@@ -249,9 +286,9 @@ def _enforce_anthropometric_eyes(
     face_box: Dict[str, float],
 ) -> Tuple[Dict[str, float], Dict[str, float]]:
     """
-    Constrain left/right eyes inside upper-middle anthropometric bands of face_box,
-    refine each center toward its darkest local pupil centroid, enforce bilateral symmetry,
-    and keep radii compact so eye boxes never bleed onto temples, eyebrows, or cheeks.
+    Constrain left/right eyes inside anthropometric bands of face_box,
+    refine each center toward its darkest local iris/pupil centroid, and enforce
+    bilateral symmetry with almond rx ~ 0.095*fw, ry ~ 0.042*fh.
     """
     fx, fy, fw, fh = face_box["x"], face_box["y"], face_box["w"], face_box["h"]
     y_min = fy + 0.28 * fh
@@ -259,28 +296,27 @@ def _enforce_anthropometric_eyes(
     lx_min, lx_max = fx + 0.18 * fw, fx + 0.44 * fw
     rx_min, rx_max = fx + 0.56 * fw, fx + 0.82 * fw
 
-    target_rx = max(3.5, fw * 0.065)
-    target_ry = max(2.0, fh * 0.038)
+    target_rx = max(4.5, fw * 0.095)
+    target_ry = max(2.6, fh * 0.042)
 
-    rx_l = _clamp(0.45 * eye_l["rx"] + 0.55 * target_rx, max(3.0, fw * 0.052), max(3.5, fw * 0.075))
-    ry_l = _clamp(0.45 * eye_l["ry"] + 0.55 * target_ry, max(1.8, fh * 0.028), max(2.2, fh * 0.045))
-    rx_r = _clamp(0.45 * eye_r["rx"] + 0.55 * target_rx, max(3.0, fw * 0.052), max(3.5, fw * 0.075))
-    ry_r = _clamp(0.45 * eye_r["ry"] + 0.55 * target_ry, max(1.8, fh * 0.028), max(2.2, fh * 0.045))
+    rx_l = _clamp(0.40 * eye_l["rx"] + 0.60 * target_rx, max(4.0, fw * 0.070), max(5.0, fw * 0.115))
+    ry_l = _clamp(0.40 * eye_l["ry"] + 0.60 * target_ry, max(2.4, fh * 0.032), max(3.0, fh * 0.056))
+    rx_r = _clamp(0.40 * eye_r["rx"] + 0.60 * target_rx, max(4.0, fw * 0.070), max(5.0, fw * 0.115))
+    ry_r = _clamp(0.40 * eye_r["ry"] + 0.60 * target_ry, max(2.4, fh * 0.032), max(3.0, fh * 0.056))
 
     lcx, lcy = _refine_dark_pupil_bounded(
-        gray, eye_l["iris_cx"], eye_l["iris_cy"], rx_l * 1.1, ry_l * 1.35, lx_min, lx_max, y_min, y_max
+        gray, eye_l["iris_cx"], eye_l["iris_cy"], rx_l * 1.0, ry_l * 1.35, lx_min, lx_max, y_min, y_max
     )
     rcx, rcy = _refine_dark_pupil_bounded(
-        gray, eye_r["iris_cx"], eye_r["iris_cy"], rx_r * 1.1, ry_r * 1.35, rx_min, rx_max, y_min, y_max
+        gray, eye_r["iris_cx"], eye_r["iris_cy"], rx_r * 1.0, ry_r * 1.35, rx_min, rx_max, y_min, y_max
     )
 
-    # Blend gently with landmark center (still clamped strictly to anthropometric band)
     cx_l = _clamp(0.55 * _clamp(eye_l["cx"], lx_min, lx_max) + 0.45 * lcx, lx_min, lx_max)
     cy_l = _clamp(0.55 * _clamp(eye_l["cy"], y_min, y_max) + 0.45 * lcy, y_min, y_max)
     cx_r = _clamp(0.55 * _clamp(eye_r["cx"], rx_min, rx_max) + 0.45 * rcx, rx_min, rx_max)
     cy_r = _clamp(0.55 * _clamp(eye_r["cy"], y_min, y_max) + 0.45 * rcy, y_min, y_max)
 
-    # Enforce bilateral vertical symmetry within +/- 4% of face height
+    # Bilateral vertical symmetry within <= 4% of fh
     max_dy = 0.04 * fh
     if abs(cy_l - cy_r) > max_dy:
         mid_y = _clamp((cy_l + cy_r) * 0.5, y_min, y_max)
@@ -292,7 +328,7 @@ def _enforce_anthropometric_eyes(
             cy_l = _clamp(mid_y + half_dy, y_min, y_max)
             cy_r = _clamp(mid_y - half_dy, y_min, y_max)
 
-    # Enforce anthropometric inter-ocular separation (0.28 * fw .. 0.46 * fw)
+    # Anthropometric inter-ocular separation (0.28 * fw .. 0.46 * fw)
     sep = cx_r - cx_l
     min_sep = 0.28 * fw
     max_sep = 0.46 * fw
@@ -302,7 +338,11 @@ def _enforce_anthropometric_eyes(
         cx_l = _clamp(mid_x - clamped_sep * 0.5, lx_min, lx_max)
         cx_r = _clamp(mid_x + clamped_sep * 0.5, rx_min, rx_max)
 
-    # Final local pupil refinement inside compact eye radius
+    # Compute tilt from eye-to-eye angle (bounded naturally)
+    eye_angle = math.atan2(cy_r - cy_l, max(1.0, cx_r - cx_l))
+    tilt_l = _clamp(0.65 * eye_l.get("tilt", eye_angle) + 0.35 * eye_angle, -0.18, 0.18)
+    tilt_r = _clamp(0.65 * eye_r.get("tilt", eye_angle) + 0.35 * eye_angle, -0.18, 0.18)
+
     iris_lx, iris_ly = _refine_dark_pupil_bounded(
         gray, lcx, cy_l, rx_l * 0.55, ry_l * 0.70, cx_l - rx_l * 0.35, cx_l + rx_l * 0.35, cy_l - ry_l * 0.45, cy_l + ry_l * 0.45
     )
@@ -315,7 +355,7 @@ def _enforce_anthropometric_eyes(
         "cy": cy_l,
         "rx": rx_l,
         "ry": ry_l,
-        "tilt": _clamp(eye_l.get("tilt", 0.0), -0.15, 0.15),
+        "tilt": tilt_l,
         "iris_cx": iris_lx,
         "iris_cy": iris_ly,
         "iris_r": _clamp(eye_l.get("iris_r", rx_l * 0.38), 1.5, rx_l * 0.46),
@@ -327,7 +367,7 @@ def _enforce_anthropometric_eyes(
         "cy": cy_r,
         "rx": rx_r,
         "ry": ry_r,
-        "tilt": _clamp(eye_r.get("tilt", 0.0), -0.15, 0.15),
+        "tilt": tilt_r,
         "iris_cx": iris_rx,
         "iris_cy": iris_ry,
         "iris_r": _clamp(eye_r.get("iris_r", rx_r * 0.38), 1.5, rx_r * 0.46),
@@ -361,7 +401,7 @@ def _validate_eye_pair(
         if eye["rx"] <= 1.0 or eye["ry"] <= 1.0:
             return False
         aspect = eye["ry"] / eye["rx"]
-        if aspect < 0.18 or aspect > 0.90:
+        if aspect < 0.15 or aspect > 0.90:
             return False
         if eye["cy"] < y_lo or eye["cy"] > y_hi:
             return False
@@ -401,7 +441,6 @@ def _run_mediapipe(rgb: np.ndarray, gray: np.ndarray) -> Dict[str, Any]:
             body_skin = cv2.resize(masks[2].numpy_view().squeeze(), (w, h), interpolation=cv2.INTER_LINEAR)
             face_skin = cv2.resize(masks[3].numpy_view().squeeze(), (w, h), interpolation=cv2.INTER_LINEAR)
             clothes = cv2.resize(masks[4].numpy_view().squeeze(), (w, h), interpolation=cv2.INTER_LINEAR)
-            # Only trust multiclass hair/clothes when multiclass actually recognizes the face/person
             if float(face_skin.max()) >= 0.35 or float(hair.max()) >= 0.45:
                 result["hair_mask"] = np.clip(hair, 0.0, 1.0)
                 result["clothes_mask"] = np.clip(clothes + body_skin * 0.7, 0.0, 1.0)
@@ -431,9 +470,9 @@ def _run_mediapipe(rgb: np.ndarray, gray: np.ndarray) -> Dict[str, Any]:
                     p_right = c_pts[c_pts[:, 0].argmax()]
                     cx = float((p_left[0] + p_right[0]) * 0.5)
                     cy = float(c_pts[:, 1].mean())
-                    rx = max(4.0, float(np.hypot(p_right[0] - p_left[0], p_right[1] - p_left[1]) * 0.54))
+                    rx = max(4.5, float(np.hypot(p_right[0] - p_left[0], p_right[1] - p_left[1]) * 0.56))
                     eye_h = float(c_pts[:, 1].max() - c_pts[:, 1].min())
-                    ry = max(2.2, max(eye_h * 0.62, rx * 0.36))
+                    ry = max(2.6, max(eye_h * 0.65, rx * 0.38))
                     tilt = float(math.atan2(p_right[1] - p_left[1], max(1.0, p_right[0] - p_left[0])))
 
                     icx, icy = float(i_pts[0, 0]), float(i_pts[0, 1])
@@ -464,7 +503,6 @@ def _run_mediapipe(rgb: np.ndarray, gray: np.ndarray) -> Dict[str, Any]:
                 eye_l, eye_r = _enforce_anthropometric_eyes(gray, raw_eye_l, raw_eye_r, face_box)
 
                 if _validate_eye_pair(eye_l, eye_r, face_box):
-                    # Build exact face + eyebrow exclusion mask so features are NEVER marked hair
                     excl_mask = np.zeros((h, w), dtype=np.uint8)
                     hull = cv2.convexHull(all_face_pts.astype(np.int32))
                     cv2.fillPoly(excl_mask, [hull], 255)
@@ -472,36 +510,6 @@ def _run_mediapipe(rgb: np.ndarray, gray: np.ndarray) -> Dict[str, Any]:
                     excl_mask = cv2.dilate(
                         excl_mask,
                         cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (pad * 2 + 1, pad * 2 + 1)),
-                    )
-
-                    feat_mask = np.zeros((h, w), dtype=np.float32)
-                    for poly_idx in (
-                        SUBJECT_RIGHT_EYE_CONTOUR,
-                        SUBJECT_LEFT_EYE_CONTOUR,
-                        LEFT_EYEBROW_IDX,
-                        RIGHT_EYEBROW_IDX,
-                        LIPS_IDX,
-                    ):
-                        cv2.fillPoly(feat_mask, [pts[poly_idx].astype(np.int32)], 1.0)
-                    nose_pts = pts[NOSE_IDX].astype(np.int32)
-                    cv2.polylines(feat_mask, [nose_pts], False, 1.0, max(3, int(fw * 0.045)))
-                    feat_mask = cv2.GaussianBlur(feat_mask, (0, 0), max(2.0, fw * 0.025))
-
-                    eye_l_mask = np.zeros((h, w), dtype=np.uint8)
-                    eye_r_mask = np.zeros((h, w), dtype=np.uint8)
-                    cv2.ellipse(
-                        eye_l_mask,
-                        (int(round(eye_l["cx"])), int(round(eye_l["cy"]))),
-                        (max(2, int(round(eye_l["rx"]))), max(2, int(round(eye_l["ry"])))),
-                        math.degrees(eye_l["tilt"]),
-                        0, 360, 255, -1,
-                    )
-                    cv2.ellipse(
-                        eye_r_mask,
-                        (int(round(eye_r["cx"])), int(round(eye_r["cy"]))),
-                        (max(2, int(round(eye_r["rx"]))), max(2, int(round(eye_r["ry"])))),
-                        math.degrees(eye_r["tilt"]),
-                        0, 360, 255, -1,
                     )
 
                     result["face"] = {
@@ -513,9 +521,6 @@ def _run_mediapipe(rgb: np.ndarray, gray: np.ndarray) -> Dict[str, Any]:
                         "eye_l": eye_l,
                         "eye_r": eye_r,
                         "excl_mask": excl_mask,
-                        "feat_mask": np.clip(feat_mask, 0.0, 1.0),
-                        "eye_l_mask": eye_l_mask,
-                        "eye_r_mask": eye_r_mask,
                     }
 
     return result
@@ -537,30 +542,29 @@ def _detect_face_opencv(gray: np.ndarray) -> Optional[Dict[str, Any]]:
     fx, fy, fw, fh = max(faces, key=lambda box: box[2] * box[3])
     face_box = {"x": float(fx), "y": float(fy), "w": float(fw), "h": float(fh)}
 
-    # Proportional compact eye anchors inside upper-middle face, refined via Haar + dark pupil
     eye_l = {
         "cx": fx + fw * 0.31,
         "cy": fy + fh * 0.37,
-        "rx": max(3.5, fw * 0.065),
-        "ry": max(2.0, fh * 0.038),
+        "rx": max(4.5, fw * 0.095),
+        "ry": max(2.6, fh * 0.042),
         "tilt": 0.0,
         "iris_cx": fx + fw * 0.31,
         "iris_cy": fy + fh * 0.37,
-        "iris_r": max(1.8, fw * 0.026),
-        "upper_y": fy + fh * 0.332,
-        "lower_y": fy + fh * 0.408,
+        "iris_r": max(1.8, fw * 0.036),
+        "upper_y": fy + fh * 0.328,
+        "lower_y": fy + fh * 0.412,
     }
     eye_r = {
         "cx": fx + fw * 0.69,
         "cy": fy + fh * 0.37,
-        "rx": max(3.5, fw * 0.065),
-        "ry": max(2.0, fh * 0.038),
+        "rx": max(4.5, fw * 0.095),
+        "ry": max(2.6, fh * 0.042),
         "tilt": 0.0,
         "iris_cx": fx + fw * 0.69,
         "iris_cy": fy + fh * 0.37,
-        "iris_r": max(1.8, fw * 0.026),
-        "upper_y": fy + fh * 0.332,
-        "lower_y": fy + fh * 0.408,
+        "iris_r": max(1.8, fw * 0.036),
+        "upper_y": fy + fh * 0.328,
+        "lower_y": fy + fh * 0.412,
     }
 
     eye_cascade_path = Path(cv2.data.haarcascades) / "haarcascade_eye.xml"
@@ -589,16 +593,16 @@ def _detect_face_opencv(gray: np.ndarray) -> Optional[Dict[str, Any]]:
                 eye_l.update(
                     cx=fx + lx + lw * 0.5,
                     cy=roi_y0 + ly + lh * 0.5,
-                    rx=max(3.5, min(lw * 0.36, fw * 0.075)),
-                    ry=max(2.0, min(lh * 0.24, fh * 0.045)),
+                    rx=max(4.5, min(lw * 0.42, fw * 0.11)),
+                    ry=max(2.6, min(lh * 0.28, fh * 0.055)),
                     iris_cx=fx + lx + lw * 0.5,
                     iris_cy=roi_y0 + ly + lh * 0.5,
                 )
                 eye_r.update(
                     cx=fx + rx_b + rw * 0.5,
                     cy=roi_y0 + ry_b + rh * 0.5,
-                    rx=max(3.5, min(rw * 0.36, fw * 0.075)),
-                    ry=max(2.0, min(rh * 0.24, fh * 0.045)),
+                    rx=max(4.5, min(rw * 0.42, fw * 0.11)),
+                    ry=max(2.6, min(rh * 0.28, fh * 0.055)),
                     iris_cx=fx + rx_b + rw * 0.5,
                     iris_cy=roi_y0 + ry_b + rh * 0.5,
                 )
@@ -612,30 +616,19 @@ def _detect_face_opencv(gray: np.ndarray) -> Optional[Dict[str, Any]]:
     cv2.ellipse(
         excl_mask,
         (int(round(fx + fw * 0.5)), int(round(fy + fh * 0.5))),
-        (int(round(fw * 0.48)), int(round(fh * 0.56))),
+        (int(round(fw * 0.48)), int(round(fh * 0.54))),
         0, 0, 360, 255, -1,
     )
-    feat_mask = np.zeros((h, w), dtype=np.float32)
-    cv2.ellipse(
-        feat_mask,
-        (int(round(fx + fw * 0.5)), int(round(fy + fh * 0.54))),
-        (int(round(fw * 0.36)), int(round(fh * 0.36))),
-        0, 0, 360, 1.0, -1,
-    )
-    feat_mask = cv2.GaussianBlur(feat_mask, (0, 0), max(2.0, fw * 0.03))
 
     return {
         "face_box": face_box,
         "face_cx": fx + fw * 0.5,
         "face_cy": fy + fh * 0.5,
         "face_rx": fw * 0.5,
-        "face_ry": fh * 0.56,
+        "face_ry": fh * 0.54,
         "eye_l": eye_l,
         "eye_r": eye_r,
         "excl_mask": excl_mask,
-        "feat_mask": feat_mask,
-        "eye_l_mask": None,
-        "eye_r_mask": None,
     }
 
 
@@ -683,8 +676,8 @@ def _heuristic_face_and_eyes(gray: np.ndarray, fg_mask: np.ndarray) -> Dict[str,
     eye_y = face_box["y"] + face_box["h"] * 0.37
     left_x = face_box["x"] + face_box["w"] * 0.31
     right_x = face_box["x"] + face_box["w"] * 0.69
-    eye_rx = max(3.5, face_box["w"] * 0.065)
-    eye_ry = max(2.0, face_box["h"] * 0.038)
+    eye_rx = max(4.5, face_box["w"] * 0.095)
+    eye_ry = max(2.6, face_box["h"] * 0.042)
 
     eye_l = {
         "cx": left_x,
@@ -719,14 +712,6 @@ def _heuristic_face_and_eyes(gray: np.ndarray, fg_mask: np.ndarray) -> Dict[str,
         (int(round(face_rx)), int(round(face_ry))),
         0, 0, 360, 255, -1,
     )
-    feat_mask = np.zeros((h, w), dtype=np.float32)
-    cv2.ellipse(
-        feat_mask,
-        (int(round(face_cx)), int(round(face_cy))),
-        (int(round(face_rx * 0.85)), int(round(face_ry * 0.85))),
-        0, 0, 360, 1.0, -1,
-    )
-    feat_mask = cv2.GaussianBlur(feat_mask, (0, 0), max(2.0, face_rx * 0.08))
 
     return {
         "face_box": face_box,
@@ -737,9 +722,6 @@ def _heuristic_face_and_eyes(gray: np.ndarray, fg_mask: np.ndarray) -> Dict[str,
         "eye_l": eye_l,
         "eye_r": eye_r,
         "excl_mask": excl_mask,
-        "feat_mask": feat_mask,
-        "eye_l_mask": None,
-        "eye_r_mask": None,
     }
 
 
@@ -748,11 +730,13 @@ def _compute_foreground_mask(
     gray: np.ndarray,
     mp_person: Optional[np.ndarray],
     has_face: bool,
+    face_box: Optional[Dict[str, float]] = None,
     excl_mask: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, bool]:
     """
-    Isolate person/subject cleanly onto black background.
-    Returns (soft_fg_mask in [0,1], has_segmented_person).
+    Isolate the portrait subject cleanly onto pure #000000 black background using
+    MediaPipe Selfie Segmentation, GrabCut seeded from detected face + torso/hair box,
+    or uniform-border color isolation with smooth Gaussian edge feathering.
     """
     h, w = gray.shape
 
@@ -760,19 +744,61 @@ def _compute_foreground_mask(
     if mp_person is not None and excl_mask is not None and np.any(excl_mask > 0):
         face_covered = float(mp_person[excl_mask > 0].mean()) >= 0.40
 
-    # 1. Primary: MediaPipe person segmentation when a person is confidently detected
+    # 1. Primary: MediaPipe Selfie Segmentation when a person is confidently segmented
     if mp_person is not None and face_covered and float(mp_person.max()) >= 0.45 and (
         has_face or float((mp_person > 0.5).mean()) >= 0.04
     ):
-        # Smoothly suppress low-confidence background noise while preserving soft hair halo
         fg = np.clip((mp_person - 0.18) / 0.52, 0.0, 1.0)
         if excl_mask is not None and np.any(excl_mask > 0):
             fg = np.maximum(fg, excl_mask.astype(np.float32) / 255.0)
-        k_blur = max(3.0, w * 0.010)
+        k_blur = max(2.5, w * 0.008)
         fg = cv2.GaussianBlur(fg, (0, 0), k_blur)
         return np.clip(fg, 0.0, 1.0), True
 
-    # 2. Secondary: Bright/uniform outer border detection (studio walls or synthetic test images)
+    # 2. Secondary: GrabCut seeded from detected face + torso/hair box
+    if has_face and face_box is not None:
+        try:
+            fx, fy, fw, fh = face_box["x"], face_box["y"], face_box["w"], face_box["h"]
+            gc_mask = np.full((h, w), cv2.GC_PR_BGD, dtype=np.uint8)
+            margin_x = max(2, int(round(w * 0.04)))
+            margin_y = max(2, int(round(h * 0.04)))
+            gc_mask[:margin_y, :] = cv2.GC_BGD
+            gc_mask[:, :margin_x] = cv2.GC_BGD
+            gc_mask[:, -margin_x:] = cv2.GC_BGD
+
+            # Probable foreground around hair/crown + shoulders/torso
+            hx0 = max(0, int(round(fx - fw * 0.85)))
+            hx1 = min(w, int(round(fx + fw * 1.85)))
+            hy0 = max(0, int(round(fy - fh * 0.55)))
+            hy1 = min(h, int(round(fy + fh * 2.60)))
+            gc_mask[hy0:hy1, hx0:hx1] = cv2.GC_PR_FGD
+
+            # Definite foreground inside detected face & core upper chest
+            if excl_mask is not None and np.any(excl_mask > 0):
+                gc_mask[excl_mask > 128] = cv2.GC_FGD
+            tx0 = max(0, int(round(fx + fw * 0.15)))
+            tx1 = min(w, int(round(fx + fw * 0.85)))
+            ty0 = max(0, int(round(fy + fh * 0.95)))
+            ty1 = min(h, int(round(fy + fh * 1.65)))
+            if tx1 > tx0 and ty1 > ty0:
+                gc_mask[ty0:ty1, tx0:tx1] = cv2.GC_FGD
+
+            bgd_model = np.zeros((1, 65), np.float64)
+            fgd_model = np.zeros((1, 65), np.float64)
+            cv2.grabCut(rgb, gc_mask, None, bgd_model, fgd_model, 3, cv2.GC_INIT_WITH_MASK)
+            gc_fg = np.where(
+                (gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD), 1.0, 0.0
+            ).astype(np.float32)
+            fg_frac = float(gc_fg.mean())
+            if 0.04 < fg_frac < 0.92:
+                if excl_mask is not None and np.any(excl_mask > 0):
+                    gc_fg = np.maximum(gc_fg, excl_mask.astype(np.float32) / 255.0)
+                fg = cv2.GaussianBlur(gc_fg, (0, 0), max(2.2, w * 0.008))
+                return np.clip(fg, 0.0, 1.0), True
+        except Exception:
+            pass
+
+    # 3. Tertiary: Uniform / bright studio border isolation
     pad_y = max(3, h // 14)
     pad_x = max(3, w // 14)
     border = np.concatenate(
@@ -792,29 +818,11 @@ def _compute_foreground_mask(
     if border_std < 38.0 and (
         abs(center_mean - border_med) > 14.0 or center_std > border_std + 12.0
     ):
-        # Flood/color-distance isolation from uniform bright/grey outer border
         diff = np.abs(gray - border_med)
         fg = np.clip((diff - 10.0) / 28.0, 0.0, 1.0)
-
-        # If OpenCV face was found, guarantee face interior stays 1.0
-        if has_face:
-            # Also try GrabCut seeded with center box if image has rich variance
-            try:
-                gc_mask = np.full((h, w), cv2.GC_PR_BGD, dtype=np.uint8)
-                rect = (pad_x, pad_y, max(10, w - 2 * pad_x), max(10, h - 2 * pad_y))
-                bgd_model = np.zeros((1, 65), np.float64)
-                fgd_model = np.zeros((1, 65), np.float64)
-                cv2.grabCut(rgb, gc_mask, rect, bgd_model, fgd_model, 3, cv2.GC_INIT_WITH_RECT)
-                gc_fg = np.where(
-                    (gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD), 1.0, 0.0
-                ).astype(np.float32)
-                if float(gc_fg.mean()) > 0.04:
-                    fg = np.maximum(fg, gc_fg * 0.9)
-            except Exception:
-                pass
-
+        if excl_mask is not None and np.any(excl_mask > 0):
+            fg = np.maximum(fg, excl_mask.astype(np.float32) / 255.0)
         fg = cv2.GaussianBlur(fg, (0, 0), max(2.0, w * 0.008))
-        # Ensure outer border corners stay strictly near-zero
         corner_fade = np.ones((h, w), dtype=np.float32)
         corner_fade[:2, :] *= 0.0
         corner_fade[-2:, :] *= 0.0
@@ -822,7 +830,7 @@ def _compute_foreground_mask(
         corner_fade[:, -2:] *= 0.0
         return np.clip(fg * corner_fade, 0.0, 1.0), True
 
-    # 3. Fallback: Soft radial vignette ONLY when no person / studio backdrop is isolated
+    # 4. Soft radial vignette fallback
     ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
     nx = (xs - w * 0.5) / max(w * 0.5, 1.0)
     ny = (ys - h * 0.5) / max(h * 0.5, 1.0)
@@ -831,91 +839,204 @@ def _compute_foreground_mask(
     return vignette.astype(np.float32), False
 
 
-def _preprocess_tonal_map(
+def _preprocess_foreground_clahe(
     rgb: np.ndarray,
     fg_mask: np.ndarray,
     face_info: Dict[str, Any],
 ) -> np.ndarray:
     """
-    Drive ASCII density primarily (~88%) from Rec.709 perceptual grayscale luminance
-    with gentle CLAHE (clipLimit=1.8, tileGridSize=(8,8)), keep interior Sobel/unsharp
-    detail subtle (~12%) with zero silhouette boundary halo, and pass eye pixels
-    continuously through the same grayscale ramp with mild local ROI contrast.
+    Apply gentle CLAHE (clipLimit=1.8, tileGridSize=(8,8)) on the foreground subject only
+    so dark or backlit portraits retain balanced skin midtones without washing out or creating halos.
     """
-    h, w = rgb.shape[:2]
-
-    # 1. Rec. 709 perceptual grayscale luminance
     r_ch = rgb[:, :, 0].astype(np.float32)
     g_ch = rgb[:, :, 1].astype(np.float32)
     b_ch = rgb[:, :, 2].astype(np.float32)
     gray_f = 0.2126 * r_ch + 0.7152 * g_ch + 0.0722 * b_ch
     gray_u8 = np.clip(gray_f, 0, 255).astype(np.uint8)
 
-    # 2. Gentle CLAHE local contrast inside subject & face (clipLimit=1.8, tileGridSize=(8,8))
     clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
     clahe_f = clahe.apply(gray_u8).astype(np.float32)
-    fg_var = float(np.std(gray_f[fg_mask > 0.4])) if np.any(fg_mask > 0.4) else float(np.std(gray_f))
-    clahe_strength = 0.42 if fg_var > 10.0 else 0.16
+
+    fg_active = fg_mask > 0.35
+    fg_var = float(np.std(gray_f[fg_active])) if np.any(fg_active) else float(np.std(gray_f))
+    clahe_strength = 0.45 if fg_var > 10.0 else 0.18
     lum_base = gray_f * (1.0 - clahe_strength * fg_mask) + clahe_f * (clahe_strength * fg_mask)
 
-    # Smooth balanced dynamic range calibration (prevents bright hair/shirt rims from crushing face skin)
-    fg_pixels = lum_base[fg_mask > 0.45]
-    if fg_pixels.size > 64:
-        p2, p98 = np.percentile(fg_pixels, [1.5, 98.5])
-        if p98 - p2 > 26.0:
-            norm_stretch = np.clip((lum_base - p2) * (255.0 / (p98 - p2)), 0.0, 255.0)
-            toned = 0.55 * lum_base + 0.45 * norm_stretch
-        else:
-            toned = lum_base
-    else:
-        toned = lum_base
-
-    # Calibrated midtone lift so realistic skin maps into readable mid-density glyphs (:, ;, +, *, ?, #, %, 8)
+    # Balance very dark / backlit faces gently without blowing out highlights
     excl_bool = face_info["excl_mask"] > 0
-    face_med = float(np.median(toned[excl_bool])) if np.any(excl_bool) else 120.0
-    if face_med < 130.0:
-        face_gamma = _clamp(0.72 + (face_med / 130.0) * 0.16, 0.72, 0.88)
+    face_med = float(np.median(lum_base[excl_bool])) if np.any(excl_bool) else 120.0
+    if face_med < 105.0 and face_med > 8.0:
+        lift_gamma = _clamp(0.76 + (face_med / 105.0) * 0.20, 0.76, 0.96)
+        lum_base = np.where(
+            fg_mask > 0.05,
+            np.clip((np.clip(lum_base, 0.0, 255.0) / 255.0) ** lift_gamma * 255.0, 0.0, 255.0),
+            lum_base,
+        )
+
+    # Smooth background strictly to pure #000000
+    return np.clip(lum_base * fg_mask, 0.0, 255.0).astype(np.float32)
+
+
+def _frame_onto_1024x576(
+    tone: np.ndarray,
+    fg_mask: np.ndarray,
+    hair_mask: Optional[np.ndarray],
+    clothes_mask: Optional[np.ndarray],
+    face_info: Dict[str, Any],
+) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray], Optional[np.ndarray], Dict[str, Any]]:
+    """
+    Place the isolated foreground subject cleanly into the 1024x576 logical canvas
+    preserving true aspect ratio (isotropic scaling) with comfortable headroom and
+    centered face + hair + shoulders.
+    """
+    h, w = tone.shape
+    fbox = face_info["face_box"]
+    fx, fy, fw, fh = fbox["x"], fbox["y"], fbox["w"], fbox["h"]
+    fcx = face_info["face_cx"]
+
+    active = fg_mask > 0.22
+    if np.any(active):
+        ys, xs = np.where(active)
+        fg_x0, fg_x1 = float(xs.min()), float(xs.max())
+        fg_y0, fg_y1 = float(ys.min()), float(ys.max())
     else:
-        face_gamma = 0.90
-    lum_primary = np.clip((np.clip(toned, 0.0, 255.0) / 255.0) ** face_gamma * 255.0, 0.0, 255.0)
+        fg_x0, fg_x1, fg_y0, fg_y1 = 0.0, float(w - 1), 0.0, float(h - 1)
 
-    # 3. Subtle (~12%) interior-only unsharp/Sobel enhancement — NEVER add outer silhouette halo
-    erode_r = max(3, int(round(w * 0.012)))
-    erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (erode_r * 2 + 1, erode_r * 2 + 1))
-    fg_interior = cv2.erode((fg_mask > 0.40).astype(np.float32), erode_k)
+    # Ensure crop spans face, crown hair, and shoulders cleanly
+    crop_x0 = max(0, int(math.floor(min(fg_x0, fx - fw * 0.45))))
+    crop_x1 = min(w, int(math.ceil(max(fg_x1 + 1, fx + fw * 1.45))))
+    crop_y0 = max(0, int(math.floor(min(fg_y0, fy - fh * 0.45))))
+    # If full-body photo is very tall, frame bust/shoulders so face retains crisp 220x92 ASCII detail
+    max_body_y = fy + fh * 2.45
+    crop_y1 = min(h, int(math.ceil(min(max(fg_y1 + 1, fy + fh * 1.35), max_body_y))))
 
-    blur_soft = cv2.GaussianBlur(lum_primary, (0, 0), max(1.2, w * 0.0038))
-    edge_detail = np.clip(lum_primary + (lum_primary - blur_soft) * 0.85, 0.0, 255.0)
-    blended_tone = np.where(
-        fg_interior > 0.1,
-        0.88 * lum_primary + 0.12 * edge_detail,
-        lum_primary,
-    )
+    if crop_x1 - crop_x0 < 32 or crop_y1 - crop_y0 < 32:
+        crop_x0, crop_y0, crop_x1, crop_y1 = 0, 0, w, h
 
-    # 4. Gentle mild local contrast inside actual eye ROIs (NO forced white sclera blocks)
-    for eye_key in ("eye_l", "eye_r"):
-        eye = face_info[eye_key]
-        x0 = max(0, int(round(eye["cx"] - eye["rx"])))
-        x1 = min(w, int(round(eye["cx"] + eye["rx"])) + 1)
-        y0 = max(0, int(round(eye["cy"] - eye["ry"])))
-        y1 = min(h, int(round(eye["cy"] + eye["ry"])) + 1)
-        if x1 - x0 >= 3 and y1 - y0 >= 3:
-            roi = blended_tone[y0:y1, x0:x1]
-            roi_mean = float(roi.mean())
-            # Subtle 12% local contrast amplification around actual eye tones
-            blended_tone[y0:y1, x0:x1] = np.clip(roi_mean + (roi - roi_mean) * 1.12, 0.0, 255.0)
+    cw = crop_x1 - crop_x0
+    ch = crop_y1 - crop_y0
 
-    # Suppress background smoothly to pure black (0.0) without adding a bright edge outline
-    final_lum = blended_tone * fg_mask
-    return np.clip(final_lum, 0.0, 255.0).astype(np.float32)
+    top_headroom = 26.0
+    max_draw_w = CANVAS_W * 0.86
+    max_draw_h = CANVAS_H - top_headroom
+    scale = min(max_draw_w / max(cw, 1), max_draw_h / max(ch, 1))
+
+    dst_w = max(1, int(round(cw * scale)))
+    dst_h = max(1, int(round(ch * scale)))
+
+    # Center the face horizontally around CANVAS_W * 0.50, clamped inside canvas
+    face_in_crop_x = fcx - crop_x0
+    off_x = int(round(CANVAS_W * 0.50 - face_in_crop_x * scale))
+    off_x = int(_clamp(off_x, 12, max(12, CANVAS_W - dst_w - 12)))
+
+    # Anchor near bottom if subject extends to bottom of photo; otherwise center comfortably
+    touches_bottom = (crop_y1 >= h - 4) or (fg_y1 >= crop_y1 - 6)
+    if touches_bottom:
+        off_y = max(int(round(top_headroom * 0.5)), CANVAS_H - dst_h)
+    else:
+        off_y = max(int(round(top_headroom)), int(round((CANVAS_H - dst_h) * 0.5)))
+
+    # Feather left/right/top crop borders slightly if subject touched raw image edge
+    crop_tone = tone[crop_y0:crop_y1, crop_x0:crop_x1].copy()
+    crop_fg = fg_mask[crop_y0:crop_y1, crop_x0:crop_x1].copy()
+    edge_fade = np.ones((ch, cw), dtype=np.float32)
+    fpx = max(4, min(14, cw // 16))
+    if crop_x0 == 0 and float(crop_fg[:, :2].mean()) > 0.35:
+        edge_fade[:, :fpx] *= np.linspace(0.0, 1.0, fpx, dtype=np.float32)[None, :]
+    if crop_x1 == w and float(crop_fg[:, -2:].mean()) > 0.35:
+        edge_fade[:, -fpx:] *= np.linspace(1.0, 0.0, fpx, dtype=np.float32)[None, :]
+    if crop_y0 == 0 and float(crop_fg[:2, :].mean()) > 0.35:
+        edge_fade[:fpx, :] *= np.linspace(0.0, 1.0, fpx, dtype=np.float32)[:, None]
+
+    crop_tone *= edge_fade
+    crop_fg *= edge_fade
+
+    interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
+    canvas_tone = np.zeros((CANVAS_H, CANVAS_W), dtype=np.float32)
+    canvas_fg = np.zeros((CANVAS_H, CANVAS_W), dtype=np.float32)
+
+    resized_tone = cv2.resize(crop_tone, (dst_w, dst_h), interpolation=interp)
+    resized_fg = cv2.resize(crop_fg, (dst_w, dst_h), interpolation=cv2.INTER_LINEAR)
+
+    # Safe paste inside [0..CANVAS_W, 0..CANVAS_H]
+    x_end = min(CANVAS_W, off_x + dst_w)
+    y_end = min(CANVAS_H, off_y + dst_h)
+    src_w = max(0, x_end - off_x)
+    src_h = max(0, y_end - off_y)
+    canvas_tone[off_y:y_end, off_x:x_end] = np.clip(resized_tone[:src_h, :src_w], 0.0, 255.0)
+    canvas_fg[off_y:y_end, off_x:x_end] = np.clip(resized_fg[:src_h, :src_w], 0.0, 1.0)
+
+    canvas_hair: Optional[np.ndarray] = None
+    if hair_mask is not None:
+        crop_hair = hair_mask[crop_y0:crop_y1, crop_x0:crop_x1] * edge_fade
+        resized_hair = cv2.resize(crop_hair, (dst_w, dst_h), interpolation=cv2.INTER_LINEAR)
+        canvas_hair = np.zeros((CANVAS_H, CANVAS_W), dtype=np.float32)
+        canvas_hair[off_y:y_end, off_x:x_end] = np.clip(resized_hair[:src_h, :src_w], 0.0, 1.0)
+
+    canvas_clothes: Optional[np.ndarray] = None
+    if clothes_mask is not None:
+        crop_clothes = clothes_mask[crop_y0:crop_y1, crop_x0:crop_x1] * edge_fade
+        resized_clothes = cv2.resize(crop_clothes, (dst_w, dst_h), interpolation=cv2.INTER_LINEAR)
+        canvas_clothes = np.zeros((CANVAS_H, CANVAS_W), dtype=np.float32)
+        canvas_clothes[off_y:y_end, off_x:x_end] = np.clip(resized_clothes[:src_h, :src_w], 0.0, 1.0)
+
+    def tx_pt(x_val: float, y_val: float) -> Tuple[float, float]:
+        return (x_val - crop_x0) * scale + off_x, (y_val - crop_y0) * scale + off_y
+
+    def tx_eye(eye: Dict[str, float]) -> Dict[str, float]:
+        ecx, ecy = tx_pt(eye["cx"], eye["cy"])
+        icx, icy = tx_pt(eye["iris_cx"], eye["iris_cy"])
+        return {
+            "cx": ecx,
+            "cy": ecy,
+            "rx": eye["rx"] * scale,
+            "ry": eye["ry"] * scale,
+            "tilt": eye.get("tilt", 0.0),
+            "iris_cx": icx,
+            "iris_cy": icy,
+            "iris_r": eye.get("iris_r", eye["rx"] * 0.38) * scale,
+            "upper_y": ecy - eye["ry"] * scale,
+            "lower_y": ecy + eye["ry"] * scale,
+        }
+
+    new_fx, new_fy = tx_pt(fx, fy)
+    new_fcx, new_fcy = tx_pt(face_info["face_cx"], face_info["face_cy"])
+    new_face_box = {
+        "x": new_fx,
+        "y": new_fy,
+        "w": fw * scale,
+        "h": fh * scale,
+    }
+
+    # Ensure each almond eye covers >= 2 rows & >= 4 columns on the 220x92 grid
+    new_eye_l = tx_eye(face_info["eye_l"])
+    new_eye_r = tx_eye(face_info["eye_r"])
+    for e_dict in (new_eye_l, new_eye_r):
+        e_dict["rx"] = max(CELL_W * 2.1, e_dict["rx"])
+        e_dict["ry"] = max(CELL_H * 1.08, e_dict["ry"])
+        e_dict["upper_y"] = e_dict["cy"] - e_dict["ry"]
+        e_dict["lower_y"] = e_dict["cy"] + e_dict["ry"]
+
+    new_face_info = {
+        "face_box": new_face_box,
+        "face_cx": new_fcx,
+        "face_cy": new_fcy,
+        "face_rx": new_face_box["w"] * 0.50,
+        "face_ry": new_face_box["h"] * 0.52,
+        "eye_l": new_eye_l,
+        "eye_r": new_eye_r,
+    }
+
+    return canvas_tone, canvas_fg, canvas_hair, canvas_clothes, new_face_info
 
 
 def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
     """
-    Convert any uploaded image into compact, high-accuracy Living ASCII portrait JSON
-    with real ML face/eye/iris landmarks, person segmentation, and calibrated tonal mapping.
+    Convert any uploaded image into the exact 220x92 / 1024x576 10-field PORTRAIT_DATA
+    schema consumed by wallpaper.js, with dynamic 7-region vision mapping and pure-black
+    background isolation.
     """
-    rgb, w, h = _decode_rgb(image_bytes)
+    rgb, _w, _h = _decode_rgb(image_bytes)
     gray_rec709 = (
         0.2126 * rgb[:, :, 0].astype(np.float32)
         + 0.7152 * rgb[:, :, 1].astype(np.float32)
@@ -926,73 +1047,71 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
     mp_face = mp_res["face"]
     cv_face = None if mp_face is not None else _detect_face_opencv(gray_rec709)
     has_face = (mp_face is not None) or (cv_face is not None)
-    detected_excl = (
-        mp_face["excl_mask"]
-        if mp_face is not None
-        else cv_face["excl_mask"]
-        if cv_face is not None
-        else None
-    )
+    active_face = mp_face or cv_face
 
     fg_mask, has_person = _compute_foreground_mask(
-        rgb, gray_rec709, mp_res["person_mask"], has_face, detected_excl
+        rgb,
+        gray_rec709,
+        mp_res["person_mask"],
+        has_face,
+        active_face["face_box"] if active_face is not None else None,
+        active_face["excl_mask"] if active_face is not None else None,
     )
-    face_info = mp_face or cv_face or _heuristic_face_and_eyes(gray_rec709, fg_mask)
+    face_info_raw = active_face or _heuristic_face_and_eyes(gray_rec709, fg_mask)
 
-    tone = _preprocess_tonal_map(rgb, fg_mask, face_info)
+    tone_raw = _preprocess_foreground_clahe(rgb, fg_mask, face_info_raw)
 
-    cols, rows = _choose_grid_dimensions(w, h)
-    cw = w / cols
-    ch = h / rows
-
-    raw_grid = cv2.resize(tone, (cols, rows), interpolation=cv2.INTER_AREA)
-    sm_grid = cv2.resize(
-        cv2.GaussianBlur(tone, (0, 0), max(1.0, w * 0.0025)),
-        (cols, rows),
-        interpolation=cv2.INTER_AREA,
-    )
-    fg_grid = cv2.resize(fg_mask, (cols, rows), interpolation=cv2.INTER_AREA)
-    excl_grid = cv2.resize(
-        face_info["excl_mask"].astype(np.float32) / 255.0,
-        (cols, rows),
-        interpolation=cv2.INTER_LINEAR,
+    raw_arr, fg_arr, hair_arr, clothes_arr, face_info = _frame_onto_1024x576(
+        tone_raw,
+        fg_mask,
+        mp_res["hair_mask"],
+        mp_res["clothes_mask"],
+        face_info_raw,
     )
 
-    hair_grid: Optional[np.ndarray] = None
-    if mp_res["hair_mask"] is not None:
-        hair_grid = cv2.resize(mp_res["hair_mask"], (cols, rows), interpolation=cv2.INTER_AREA)
-
-    clothes_grid: Optional[np.ndarray] = None
-    if mp_res["clothes_mask"] is not None:
-        clothes_grid = cv2.resize(mp_res["clothes_mask"], (cols, rows), interpolation=cv2.INTER_AREA)
+    # Exact build_portrait_data.py GaussianBlur(radius=1.7)
+    sm_arr = cv2.GaussianBlur(raw_arr, (0, 0), 1.7)
 
     face_box = face_info["face_box"]
+    fx, fy, fw, fh = face_box["x"], face_box["y"], face_box["w"], face_box["h"]
     face_cx = face_info["face_cx"]
     face_cy = face_info["face_cy"]
-    face_rx = face_info["face_rx"]
-    face_ry = face_info["face_ry"]
+    face_poly = _build_face_poly(face_box)
     eye_l = face_info["eye_l"]
     eye_r = face_info["eye_r"]
+    chin_y = fy + 0.96 * fh
 
-    # Subject bounds derived from foreground mask (fallback full frame)
-    active_fg = fg_grid > 0.25
+    # Subject bounds on 220x92 grid
+    fg_grid = cv2.resize(fg_arr, (COLS, ROWS), interpolation=cv2.INTER_AREA)
+    active_fg = fg_grid > 0.22
     if np.any(active_fg):
         a_rows, a_cols = np.where(active_fg)
         sub_min_c, sub_max_c = int(a_cols.min()), int(a_cols.max())
         sub_min_r, sub_max_r = int(a_rows.min()), int(a_rows.max())
     else:
-        sub_min_c, sub_max_c, sub_min_r, sub_max_r = 0, cols - 1, 0, rows - 1
+        sub_min_c, sub_max_c, sub_min_r, sub_max_r = 0, COLS - 1, 0, ROWS - 1
 
     cells: List[List[int]] = []
     ramp_len = len(RAMP)
-    chin_y = face_box["y"] + face_box["h"] * 1.02
+    crown_top_y = max(10.0, fy - 0.35 * fh)
 
-    for r in range(rows):
-        cy = (r + 0.5) * ch
-        for c in range(cols):
-            cx = (c + 0.5) * cw
-            fg_val = float(fg_grid[r, c])
-            raw_v = 0.55 * float(raw_grid[r, c]) + 0.45 * float(sm_grid[r, c])
+    for r in range(ROWS):
+        y0, y1 = int(r * CELL_H), max(int(r * CELL_H) + 1, int((r + 1) * CELL_H))
+        cy = (r + 0.5) * CELL_H
+        for c in range(COLS):
+            x0, x1 = int(c * CELL_W), max(int(c * CELL_W) + 1, int((c + 1) * CELL_W))
+            cx = (c + 0.5) * CELL_W
+
+            patch_raw = raw_arr[y0:y1, x0:x1]
+            patch_sm = sm_arr[y0:y1, x0:x1]
+            val_sm = float(patch_sm.mean())
+            val_raw = float(patch_raw.mean())
+            val_p90 = float(np.percentile(patch_raw, 90))
+            raw_v = 0.50 * val_sm + 0.35 * val_raw + 0.15 * val_p90
+
+            fg_val = float(fg_arr[y0:y1, x0:x1].mean())
+            hair_val = float(hair_arr[y0:y1, x0:x1].mean()) if hair_arr is not None else 0.0
+            clothes_val = float(clothes_arr[y0:y1, x0:x1].mean()) if clothes_arr is not None else 0.0
 
             el = _eye_local_coords(
                 cx, cy, eye_l["cx"], eye_l["cy"], eye_l["rx"], eye_l["ry"], eye_l["tilt"]
@@ -1001,120 +1120,123 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
                 cx, cy, eye_r["cx"], eye_r["cy"], eye_r["rx"], eye_r["ry"], eye_r["tilt"]
             )
 
-            in_excl = float(excl_grid[r, c]) > 0.28
-            in_clothes = (
-                clothes_grid is not None
-                and float(clothes_grid[r, c]) > 0.42
-                and (hair_grid is None or float(hair_grid[r, c]) < 0.35)
-            )
-            in_body = cy > chin_y and (
-                in_clothes or abs(cx - face_cx) < face_rx * 2.4
-            )
-
-            region = R_FACE
+            region = R_HAIR
             u_int = 0
             v_int = 0
-            hw = 0.0
-            hs = 0
-            hz = 0
 
             if el is not None:
                 region = R_EYE_L
-                raw_v = 0.72 * float(raw_grid[r, c]) + 0.28 * float(sm_grid[r, c])
-                u_int = int(round(el[0] * 100))
-                v_int = int(round(el[1] * 100))
+                u_int = int(_clamp(round(el[0] * 100), -100, 100))
+                v_int = int(_clamp(round(el[1] * 100), -100, 100))
             elif er is not None:
                 region = R_EYE_R
-                raw_v = 0.72 * float(raw_grid[r, c]) + 0.28 * float(sm_grid[r, c])
-                u_int = int(round(er[0] * 100))
-                v_int = int(round(er[1] * 100))
-            elif in_excl:
-                # Strictly lock face/brow/nose/mouth inside R_FACE (never R_HAIR)
+                u_int = int(_clamp(round(er[0] * 100), -100, 100))
+                v_int = int(_clamp(round(er[1] * 100), -100, 100))
+            elif _point_in_poly(cx, cy, face_poly):
                 region = R_FACE
-            elif hair_grid is not None and float(hair_grid[r, c]) > 0.30 and fg_val > 0.20:
-                region = R_HAIR
-            elif in_body:
-                region = R_BODY
-            elif not in_excl and fg_val > 0.25 and cy < chin_y + face_ry * 0.45:
-                # Fallback hair zone strictly outside face exclusion mask
+            elif cy > chin_y:
+                # Below jawline: body/shoulders unless clearly hair cascade on sides
+                is_hair_cascade = (
+                    hair_arr is not None and hair_val > 0.36 and clothes_val < 0.40
+                ) or (
+                    hair_arr is None and abs(cx - face_cx) > fw * 0.92 and cy < fy + 1.55 * fh
+                )
+                region = R_HAIR if (is_hair_cascade and fg_val > 0.18) else R_BODY
+            elif fg_val > 0.14 or hair_val > 0.22:
                 region = R_HAIR
             else:
-                region = R_BODY if cy > chin_y else R_FACE
-
-            v = float(np.clip(raw_v, 0.0, 255.0))
-            if v < 10.0:
                 continue
 
+            # Exact build_portrait_data.py region-specific tone shaping
             if region == R_HAIR:
-                face_d = math.hypot(
-                    (cx - face_cx) / max(face_rx, 1e-6),
-                    (cy - face_cy) / max(face_ry, 1e-6),
-                )
-                d_out = max(0.0, face_d - 1.0)
-                w_dist = min(1.0, d_out / 0.90)
-                w_vert = min(1.0, max(0.0, (cy - face_box["y"]) / max(h * 0.42, 1.0)))
-                hw = max(0.08, min(0.85, 0.20 * w_dist + 0.65 * (w_dist ** 0.7) * (0.4 + 0.6 * w_vert)))
+                v = max(0.0, (raw_v - 4.0) * 1.48)
+                v = min(255.0, (v / 255.0) ** 0.84 * 255.0) if v > 0.0 else 0.0
+                threshold = 10.5
+            elif region in (R_EYE_L, R_EYE_R):
+                v = _clamp((raw_v - 6.0) * 1.34, 0.0, 255.0)
+                threshold = -1.0  # Keep ALL cells inside eye sockets (including dark pupils)
+            else:
+                v = _clamp((raw_v - 6.0) * 1.32, 0.0, 255.0)
+                threshold = 12.0
 
-                if cy < face_box["y"] + face_box["h"] * 0.15 and abs(cx - face_cx) < face_rx * 1.4:
+            if v < threshold:
+                continue
+
+            hw = 0.0
+            hs = 0
+            hz = 0
+            if region == R_HAIR:
+                d_face = _dist_to_poly_edges(cx, cy, face_poly)
+                w_dist = min(1.0, d_face / 85.0)
+                w_vert = min(1.0, max(0.0, (cy - crown_top_y) / 240.0))
+                hw = max(0.08, min(1.0, 0.25 * w_dist + 0.75 * (w_dist ** 0.65) * (0.38 + 0.62 * w_vert)))
+                if cy > fy + 0.92 * fh:
+                    hw = min(1.0, hw * 1.18)
+
+                if cy < fy + 0.08 * fh and abs(cx - face_cx) < fw * 1.15:
                     hz = 0
-                    hs = int((cx / max(cw, 1.0)) / 7.0) % 8
+                    hs = int(abs(cx - (face_cx - fw * 1.15)) / 32.0) % 8
                 elif cx <= face_cx:
-                    hz = 3 if cy > chin_y * 0.95 else 1
-                    wave_shift = math.sin(cy * 0.015) * 20.0
-                    hs = int(abs(cx + wave_shift) / max(cw * 7.0, 1.0)) % 10
+                    if cy > chin_y and cx >= face_cx - fw * 0.78:
+                        hz = 3
+                    else:
+                        hz = 1
+                    wave_shift = math.sin(cy * 0.014) * 28.0
+                    hs = int(abs(cx + wave_shift) / 34.0) % 10
                 else:
-                    hz = 4 if cy > chin_y * 0.95 else 2
-                    wave_shift = math.sin(cy * 0.016 + 1.2) * 18.0
-                    hs = (10 + int(abs(cx - face_cx + wave_shift) / max(cw * 6.0, 1.0))) % 16
+                    if cy > fy + 0.84 * fh:
+                        hz = 4
+                    else:
+                        hz = 2
+                    wave_shift = math.sin(cy * 0.016 + 1.2) * 20.0
+                    hs = (10 + int(abs(cx - face_cx + wave_shift) / 28.0)) % 16
 
-                outer_c = max(0, c - 2) if cx < face_cx else min(cols - 1, c + 2)
-                is_edge = 1 if float(sm_grid[r, outer_c]) < 10.0 and cy > h * 0.08 else 0
+                outer_c = max(0, c - 2) if cx < face_cx else min(COLS - 1, c + 2)
+                ox0, ox1 = int(outer_c * CELL_W), max(int(outer_c * CELL_W) + 1, int((outer_c + 1) * CELL_W))
+                is_edge = 1 if float(sm_arr[y0:y1, ox0:ox1].mean()) < 8.0 and cy > crown_top_y + 12.0 else 0
                 u_int = is_edge
 
             idx = (
                 0
                 if v < 10.0
-                else min(
-                    ramp_len - 1,
-                    max(1, int(round((v / 255.0) * (ramp_len - 1)))),
-                )
+                else min(ramp_len - 1, max(1, int((v / 255.0) ** 0.90 * (ramp_len - 1))))
             )
-            lum = int(min(255, 0 if v < 10.0 else (28 + v * 0.89)))
+            lum = 0 if v < 10.0 else int(min(255.0, 50.0 + v * 0.82))
             cells.append([c, r, idx, lum, region, int(round(hw * 100)), hs, hz, u_int, v_int])
 
     def serialize_eye(eye: Dict[str, float]) -> Dict[str, Any]:
         return {
-            "cx": round(eye["cx"] / w, 6),
-            "cy": round(eye["cy"] / h, 6),
-            "rx": round(eye["rx"] / w, 6),
-            "ry": round(eye["ry"] / h, 6),
+            "cx": round(eye["cx"] / CANVAS_W, 6),
+            "cy": round(eye["cy"] / CANVAS_H, 6),
+            "rx": round(eye["rx"] / CANVAS_W, 6),
+            "ry": round(eye["ry"] / CANVAS_H, 6),
             "tilt": round(eye["tilt"], 5),
-            "irisCx": round(eye["iris_cx"] / w, 6),
-            "irisCy": round(eye["iris_cy"] / h, 6),
-            "irisRadius": round(eye["iris_r"] / w, 6),
-            "upperLid": round(eye["upper_y"] / h, 6),
-            "lowerLid": round(eye["lower_y"] / h, 6),
+            "irisCx": round(eye["iris_cx"] / CANVAS_W, 6),
+            "irisCy": round(eye["iris_cy"] / CANVAS_H, 6),
+            "irisRadius": round(eye["iris_r"] / CANVAS_W, 6),
+            "upperLid": round(eye["upper_y"] / CANVAS_H, 6),
+            "lowerLid": round(eye["lower_y"] / CANVAS_H, 6),
         }
 
     return {
-        "cols": cols,
-        "rows": rows,
-        "srcW": w,
-        "srcH": h,
+        "cols": COLS,
+        "rows": ROWS,
+        "srcW": CANVAS_W,
+        "srcH": CANVAS_H,
         "ramp": RAMP,
         "visionEngine": "mediapipe" if mp_face is not None or has_person else get_active_vision_backend(),
-        "faceCenter": [round(face_cx / w, 6), round(face_cy / h, 6)],
+        "faceCenter": [round(face_cx / CANVAS_W, 6), round(face_cy / CANVAS_H, 6)],
         "faceBox": {
-            "x": round(face_box["x"] / w, 6),
-            "y": round(face_box["y"] / h, 6),
-            "w": round(face_box["w"] / w, 6),
-            "h": round(face_box["h"] / h, 6),
+            "x": round(fx / CANVAS_W, 6),
+            "y": round(fy / CANVAS_H, 6),
+            "w": round(fw / CANVAS_W, 6),
+            "h": round(fh / CANVAS_H, 6),
         },
         "subjectBounds": [
-            round(sub_min_c / cols, 4),
-            round(sub_min_r / rows, 4),
-            round((sub_max_c + 1) / cols, 4),
-            round((sub_max_r + 1) / rows, 4),
+            round(sub_min_c / COLS, 4),
+            round(sub_min_r / ROWS, 4),
+            round((sub_max_c + 1) / COLS, 4),
+            round((sub_max_r + 1) / ROWS, 4),
         ],
         "eyes": {
             "left": serialize_eye(eye_l),
