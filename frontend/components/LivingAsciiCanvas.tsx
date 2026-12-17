@@ -807,9 +807,10 @@ export function LivingAsciiCanvas({
           const eyeRSy = oy + (RIGHT_EYE_Y + faceBy) * s;
           const midSx = (eyeLSx + eyeRSx) * 0.5;
           const midSy = (eyeLSy + eyeRSy) * 0.5;
+          const interOcularPx = Math.max(40, Math.abs(eyeRSx - eyeLSx));
 
-          const normX = Math.max(85, 145 * s);
-          const normY = Math.max(75, 125 * s);
+          const normX = Math.max(85, Math.min(240, 95 * s));
+          const normY = Math.max(75, Math.min(200, 82 * s));
 
           // Rotate delta vector by -eye.tilt into local almond axes
           const dxL = cursor.smoothSx - eyeLSx;
@@ -822,9 +823,14 @@ export function LivingAsciiCanvas({
           const rdx = dxR * cosRT + dyR * sinRT;
           const rdy = -dxR * sinRT + dyR * cosRT;
 
-          // Subtle binocular convergence when cursor hovers close to face/nose bridge
-          const distMid = Math.hypot(cursor.smoothSx - midSx, cursor.smoothSy - midSy);
-          const conv = (1 - smoothstep(38 * s, 185 * s, distMid)) * 0.045;
+          // Subtle binocular convergence only when cursor is close between/in front of the eyes
+          const horizBand = clamp(
+            1 - Math.abs(cursor.smoothSx - midSx) / Math.max(45, interOcularPx * 0.85),
+            0,
+            1,
+          );
+          const vertBand = 1 - smoothstep(28 * s, 105 * s, Math.abs(cursor.smoothSy - midSy));
+          const conv = horizBand * vertBand * 0.022;
 
           const gxL = clamp(
             Math.atan(ldx / normX) * (2 / Math.PI) * 0.27 + conv,
@@ -868,8 +874,8 @@ export function LivingAsciiCanvas({
         }
 
         // Two-stage eye-muscle filter: crisp initial saccade + silky exponential settle
-        const eyeStiff = 46.0;
-        const eyeDamp = Math.exp(-dt * 13.0);
+        const eyeStiff = 88.0;
+        const eyeDamp = Math.exp(-dt * 18.0);
         this.velLX = (this.velLX + (this.targetLX - this.gazeLX) * eyeStiff * dt) * eyeDamp;
         this.velLY = (this.velLY + (this.targetLY - this.gazeLY) * eyeStiff * dt) * eyeDamp;
         this.velRX = (this.velRX + (this.targetRX - this.gazeRX) * eyeStiff * dt) * eyeDamp;
