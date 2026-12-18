@@ -1,6 +1,11 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+} from "react";
 import type { PortraitData } from "@/types/portrait";
 
 const R_HAIR = 1;
@@ -17,7 +22,29 @@ const LID_SKIN_RAMP = [4, 6, 7, 8, 9, 12, 13, 14, 15]; // ;-~=+*#%@0
 // Exact wallpaper.js timeline constants (seconds)
 const PHASE1_END = 5.0; // 0-5s: top-to-bottom portrait materialization
 const REVEAL_END = 7.0; // 5-7s: 2-second full portrait reveal hold
-const ZOOM_END = 10.4; // 7-10.4s: smooth cinematic zoom toward face
+const ZOOM_END = 10.4; // 7-10.4s: smooth cinematic framed zoom
+
+export type GyroStatus = "unsupported" | "needs-permission" | "active" | "denied";
+export type PaletteTheme = "silver" | "cyan" | "amber" | "green";
+
+export interface LivingAsciiHandle {
+  replay: () => void;
+  triggerGust: () => void;
+  triggerBlink: () => void;
+  exportPng: (label?: string) => Promise<void>;
+}
+
+interface LivingAsciiCanvasProps {
+  data: PortraitData;
+  gyroEnabled: boolean;
+  holdEntrance?: boolean;
+  theme?: PaletteTheme;
+  contrast?: number;
+  glowEnabled?: boolean;
+  paused?: boolean;
+  onGyroStatusChange?: (status: GyroStatus) => void;
+  onFirstPaint?: () => void;
+}
 
 function hash01(n: number): number {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
@@ -38,29 +65,172 @@ function smootherstep(edge0: number, edge1: number, x: number): number {
   return t * t * t * (t * (t * 6 - 15) + 10);
 }
 
-export type GyroStatus = "unsupported" | "needs-permission" | "active" | "denied";
+function buildPalette(theme: PaletteTheme, buckets: number): {
+  stops: string[];
+  glowColor: string;
+} {
+  const stops: string[] = new Array(buckets);
+  for (let i = 0; i < buckets; i++) {
+    const t = i / (buckets - 1);
+    const v = Math.round(32 + t * 223);
+    let r = v;
+    let g = v;
+    let b = v;
+    if (theme === "cyan") {
+      r = Math.min(255, Math.round(v * (0.72 + 0.16 * t)));
+      g = Math.min(255, Math.round(v * (0.94 + 0.06 * t)));
+      b = Math.min(255, Math.round(v * 1.04 + (t > 0.5 ? (t - 0.5) * 18 : 0)));
+    } else if (theme === "amber") {
+      r = Math.min(255, Math.round(v * 1.04 + (t > 0.55 ? (t - 0.55) * 16 : 0)));
+      g = Math.min(255, Math.round(v * (0.83 + 0.12 * t)));
+      b = Math.min(255, Math.round(v * (0.58 + 0.24 * t)));
+    } else if (theme === "green") {
+      r = Math.min(255, Math.round(v * (0.64 + 0.22 * t)));
+      g = Math.min(255, Math.round(v * 1.03 + (t > 0.55 ? (t - 0.55) * 14 : 0)));
+      b = Math.min(255, Math.round(v * (0.74 + 0.16 * t)));
+    } else {
+      r = Math.min(255, Math.round(v * (0.97 + 0.03 * t)));
+      g = Math.min(255, Math.round(v * (0.985 + 0.015 * t)));
+      b = Math.min(255, Math.round(v + (t > 0.65 ? (t - 0.65) * 10 : 0)));
+    }
+    stops[i] = `rgb(${r},${g},${b})`;
+  }
 
-interface LivingAsciiCanvasProps {
-  data: PortraitData;
-  gyroEnabled: boolean;
-  holdEntrance?: boolean;
-  onGyroStatusChange?: (status: GyroStatus) => void;
-  onFirstPaint?: () => void;
+  const glowColor =
+    theme === "cyan"
+      ? "rgba(186, 240, 255, 0.88)"
+      : theme === "amber"
+        ? "rgba(255, 224, 176, 0.86)"
+        : theme === "green"
+          ? "rgba(190, 255, 212, 0.86)"
+          : "rgba(236, 244, 255, 0.86)";
+
+  return { stops, glowColor };
 }
 
-export function LivingAsciiCanvas({
-  data,
-  gyroEnabled,
-  holdEntrance = false,
-  onGyroStatusChange,
-  onFirstPaint,
-}: LivingAsciiCanvasProps) {
+/**
+ * Defensive sanitizer for legacy pre-v3 Neon Postgres rows:
+ * - Softens over-saturated idx >= 16 walls if >25% of cells clipped
+ * - Strips unsupported bottom-3-row horizontal leak streaks outside torso envelope
+ */
+function sanitizePortraitCells(data: PortraitData): number[][] {
+  const raw = data.cells ?? [];
+  if (data.engineVersion && data.engineVersion >= 3) {
+    return raw;
+  }
+  const cols = data.cols || 220;
+  const rows = data.rows || 92;
+  const rampLen = (data.ramp || " .,:;-~=+*!?#%@08&$").length;
+
+  let top3Count = 0;
+  const occ: Uint8Array = new Uint8Array(rows * cols);
+  let refMinC = cols - 1;
+  let refMaxC = 0;
+  let refCount = 0;
+  const refR0 = Math.max(0, rows - 14);
+  const refR1 = Math.max(refR0 + 1, rows - 3);
+
+  for (let i = 0; i < raw.length; i++) {
+    const cell = raw[i];
+    const c = cell[0] ?? 0;
+    const r = cell[1] ?? 0;
+    const idx = cell[2] ?? 0;
+    if (idx >= rampLen - 3) top3Count++;
+    if (c >= 0 && c < cols && r >= 0 && r < rows) {
+      occ[r * cols + c] = 1;
+      if (r >= refR0 && r < refR1) {
+        if (c < refMinC) refMinC = c;
+        if (c > refMaxC) refMaxC = c;
+        refCount++;
+      }
+    }
+  }
+
+  const hasEnv = refCount >= 10;
+  const envMin = hasEnv ? refMinC - 3 : 0;
+  const envMax = hasEnv ? refMaxC + 3 : cols - 1;
+
+  for (let r = Math.max(2, rows - 3); r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (!occ[r * cols + c]) continue;
+      if (hasEnv && (c < envMin || c > envMax)) {
+        occ[r * cols + c] = 0;
+        continue;
+      }
+      const cLo = Math.max(0, c - 1);
+      const cHi = Math.min(cols - 1, c + 1);
+      let supported = false;
+      for (let nc = cLo; nc <= cHi; nc++) {
+        if (occ[(r - 1) * cols + nc] || occ[(r - 2) * cols + nc]) {
+          supported = true;
+          break;
+        }
+      }
+      if (!supported) occ[r * cols + c] = 0;
+    }
+  }
+
+  const softenExposure = raw.length > 0 && top3Count / raw.length > 0.25;
+  const cleaned: number[][] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const cell = raw[i];
+    const c = cell[0] ?? 0;
+    const r = cell[1] ?? 0;
+    if (c >= 0 && c < cols && r >= 0 && r < rows && !occ[r * cols + c]) {
+      continue;
+    }
+    if (!softenExposure) {
+      cleaned.push(cell);
+      continue;
+    }
+    const copy = cell.slice();
+    const idx = copy[2] ?? 0;
+    const lum = copy[3] ?? 0;
+    if (idx > 0) {
+      const t = idx / Math.max(1, rampLen - 1);
+      const remapped = Math.round(Math.pow(t, 1.24) * (rampLen - 1));
+      copy[2] = clamp(remapped, 1, rampLen - 1);
+      copy[3] = clamp(Math.round(lum * (0.85 + 0.15 * t)), 36, 255);
+    }
+    cleaned.push(copy);
+  }
+  return cleaned;
+}
+
+export const LivingAsciiCanvas = forwardRef<
+  LivingAsciiHandle,
+  LivingAsciiCanvasProps
+>(function LivingAsciiCanvas(
+  {
+    data,
+    gyroEnabled,
+    holdEntrance = false,
+    theme = "silver",
+    contrast = 1.0,
+    glowEnabled = true,
+    paused = false,
+    onGyroStatusChange,
+    onFirstPaint,
+  },
+  ref,
+) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gyroEnabledRef = useRef(gyroEnabled);
   const holdEntranceRef = useRef(holdEntrance);
+  const themeRef = useRef<PaletteTheme>(theme);
+  const contrastRef = useRef(contrast);
+  const glowEnabledRef = useRef(glowEnabled);
+  const pausedRef = useRef(paused);
+
   const onGyroStatusRef = useRef(onGyroStatusChange);
   const onFirstPaintRef = useRef(onFirstPaint);
+
   const entranceTriggerRef = useRef<(() => void) | null>(null);
+  const manualGustTriggerRef = useRef<(() => void) | null>(null);
+  const manualBlinkTriggerRef = useRef<(() => void) | null>(null);
+  const pausedToggleAtRef = useRef<number | null>(null);
+  const pausedAccumMsRef = useRef<number>(0);
+
   const gyroAutoRef = useRef(false);
   const gyroRef = useRef({
     active: false,
@@ -72,6 +242,29 @@ export function LivingAsciiCanvas({
   useEffect(() => {
     gyroEnabledRef.current = gyroEnabled;
   }, [gyroEnabled]);
+
+  useEffect(() => {
+    themeRef.current = theme;
+  }, [theme]);
+
+  useEffect(() => {
+    contrastRef.current = clamp(contrast, 0.75, 1.35);
+  }, [contrast]);
+
+  useEffect(() => {
+    glowEnabledRef.current = glowEnabled;
+  }, [glowEnabled]);
+
+  useEffect(() => {
+    const prev = pausedRef.current;
+    pausedRef.current = paused;
+    if (!prev && paused) {
+      pausedToggleAtRef.current = performance.now();
+    } else if (prev && !paused && pausedToggleAtRef.current !== null) {
+      pausedAccumMsRef.current += performance.now() - pausedToggleAtRef.current;
+      pausedToggleAtRef.current = null;
+    }
+  }, [paused]);
 
   useEffect(() => {
     onGyroStatusRef.current = onGyroStatusChange;
@@ -88,6 +281,99 @@ export function LivingAsciiCanvas({
       entranceTriggerRef.current?.();
     }
   }, [holdEntrance]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      replay() {
+        pausedAccumMsRef.current = 0;
+        pausedToggleAtRef.current = null;
+        entranceTriggerRef.current?.();
+      },
+      triggerGust() {
+        manualGustTriggerRef.current?.();
+      },
+      triggerBlink() {
+        manualBlinkTriggerRef.current?.();
+      },
+      async exportPng(label?: string) {
+        const srcCanvas = canvasRef.current;
+        if (!srcCanvas) return;
+        const outCanvas = document.createElement("canvas");
+        outCanvas.width = srcCanvas.width;
+        outCanvas.height = srcCanvas.height;
+        const octx = outCanvas.getContext("2d", { alpha: false });
+        if (!octx) return;
+
+        octx.fillStyle = "#000000";
+        octx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+        octx.drawImage(srcCanvas, 0, 0);
+
+        // Subtle geometric M emblem & Living ASCII caption in bottom-right corner of snapshot
+        const scalePx = Math.max(1, outCanvas.width / Math.max(1, window.innerWidth));
+        const pad = Math.round(18 * scalePx);
+        const markH = Math.round(16 * scalePx);
+        const markW = Math.round(markH * (98 / 60));
+        const mx = outCanvas.width - pad - markW;
+        const my = outCanvas.height - pad - markH;
+
+        octx.save();
+        octx.globalAlpha = 0.52;
+        octx.fillStyle = "#d8e0e8";
+        octx.translate(mx, my);
+        octx.scale(markW / 98, markH / 60);
+        const drawPoly = (pts: Array<[number, number]>) => {
+          octx.beginPath();
+          octx.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i++) octx.lineTo(pts[i][0], pts[i][1]);
+          octx.closePath();
+          octx.fill();
+        };
+        drawPoly([
+          [0, 60],
+          [0, 17],
+          [17, 0],
+          [48, 0],
+        ]);
+        drawPoly([
+          [53, 0],
+          [98, 0],
+          [47, 60],
+          [18, 60],
+          [18, 39],
+          [46, 8],
+          [46, 22],
+          [66, 0],
+        ]);
+        drawPoly([
+          [98, 5],
+          [98, 60],
+          [68, 60],
+          [68, 41],
+        ]);
+        octx.restore();
+
+        const safeSlug = (label || "portrait")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/(^-|-$)/g, "") || "portrait";
+
+        const blob = await new Promise<Blob | null>((resolve) =>
+          outCanvas.toBlob((b) => resolve(b), "image/png"),
+        );
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `${safeSlug}-living-ascii.png`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      },
+    }),
+    [],
+  );
 
   useEffect(() => {
     if (typeof window === "undefined" || !("DeviceOrientationEvent" in window)) {
@@ -106,8 +392,8 @@ export function LivingAsciiCanvas({
       const refBeta = g.baseBeta ?? 45;
       const dGamma = clamp(e.gamma, -35, 35) / 35;
       const dBeta = clamp(e.beta - refBeta, -28, 28) / 28;
-      g.gazeX = dGamma * 0.27;
-      g.gazeY = dBeta * 0.17;
+      g.gazeX = dGamma * 0.26;
+      g.gazeY = dBeta * 0.16;
     };
 
     const DevOrient = window.DeviceOrientationEvent as unknown as {
@@ -147,8 +433,13 @@ export function LivingAsciiCanvas({
     const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
     if (!ctx) return;
 
+    let active = true;
     const glowCanvas = document.createElement("canvas");
     const glowCtx = glowCanvas.getContext("2d", { alpha: true });
+    const glowCanvas2 = document.createElement("canvas");
+    const glowCtx2 = glowCanvas2.getContext("2d", { alpha: true });
+    const atlasCanvas = document.createElement("canvas");
+    const atlasCtx = atlasCanvas.getContext("2d", { alpha: true });
 
     const COLS = data.cols || 220;
     const ROWS = data.rows || 92;
@@ -173,62 +464,64 @@ export function LivingAsciiCanvas({
     const RIGHT_EYE_Y = rightEye.cy * SRC_H;
     const leftTilt = leftEye.tilt ?? 0;
     const rightTilt = rightEye.tilt ?? 0;
-    const cosLT = Math.cos(leftTilt);
-    const sinLT = Math.sin(leftTilt);
-    const cosRT = Math.cos(rightTilt);
-    const sinRT = Math.sin(rightTilt);
+    const avgTilt = (leftTilt + rightTilt) * 0.5;
+    const cosAT = Math.cos(avgTilt);
+    const sinAT = Math.sin(avgTilt);
 
-    // Optional detected iris rest coordinates (fallback to wallpaper.js resting center)
     const leftRestU =
       leftEye.restU !== undefined
         ? clamp(leftEye.restU, -0.35, 0.35)
         : leftEye.irisCx !== undefined
-          ? clamp((leftEye.irisCx - leftEye.cx) / Math.max(leftEye.rx, 1e-4), -0.35, 0.35)
+          ? clamp(
+              (leftEye.irisCx - leftEye.cx) / Math.max(leftEye.rx, 1e-4),
+              -0.35,
+              0.35,
+            )
           : -0.05;
     const leftRestV =
       leftEye.restV !== undefined
         ? clamp(leftEye.restV, -0.35, 0.35)
         : leftEye.irisCy !== undefined
-          ? clamp((leftEye.irisCy - leftEye.cy) / Math.max(leftEye.ry, 1e-4), -0.35, 0.35)
+          ? clamp(
+              (leftEye.irisCy - leftEye.cy) / Math.max(leftEye.ry, 1e-4),
+              -0.35,
+              0.35,
+            )
           : -0.04;
     const rightRestU =
       rightEye.restU !== undefined
         ? clamp(rightEye.restU, -0.35, 0.35)
         : rightEye.irisCx !== undefined
-          ? clamp((rightEye.irisCx - rightEye.cx) / Math.max(rightEye.rx, 1e-4), -0.35, 0.35)
+          ? clamp(
+              (rightEye.irisCx - rightEye.cx) / Math.max(rightEye.rx, 1e-4),
+              -0.35,
+              0.35,
+            )
           : -0.05;
     const rightRestV =
       rightEye.restV !== undefined
         ? clamp(rightEye.restV, -0.35, 0.35)
         : rightEye.irisCy !== undefined
-          ? clamp((rightEye.irisCy - rightEye.cy) / Math.max(rightEye.ry, 1e-4), -0.35, 0.35)
+          ? clamp(
+              (rightEye.irisCy - rightEye.cy) / Math.max(rightEye.ry, 1e-4),
+              -0.35,
+              0.35,
+            )
           : -0.04;
 
-    const bounds = data.subjectBounds ?? [0.12, 0.04, 0.88, 1.0];
-    const subLeft = bounds[0] * SRC_W;
-    const subTop = bounds[1] * SRC_H;
-    const subRight = bounds[2] * SRC_W;
-    const subBottom = bounds[3] * SRC_H;
-    const subW = Math.max(SRC_W * 0.38, subRight - subLeft);
-    const subH = Math.max(SRC_H * 0.45, subBottom - subTop);
-    const subCx = (subLeft + subRight) * 0.5;
-    const subCy = (subTop + subBottom) * 0.5;
-    const faceBoxW = (data.faceBox?.w ?? 0.19) * SRC_W;
-
-    // Monochrome / cool-silver palette buckets (16 levels, pure black background)
     const BUCKETS = 16;
-    const PALETTE: string[] = new Array(BUCKETS);
-    for (let i = 0; i < BUCKETS; i++) {
-      const t = i / (BUCKETS - 1);
-      const v = Math.round(32 + t * 223);
-      const r = Math.min(255, Math.round(v * (0.97 + 0.03 * t)));
-      const g = Math.min(255, Math.round(v * (0.985 + 0.015 * t)));
-      const b = Math.min(255, Math.round(v + (t > 0.65 ? (t - 0.65) * 10 : 0)));
-      PALETTE[i] = `rgb(${r},${g},${b})`;
-    }
+    const PALETTE_THEMES: Record<
+      PaletteTheme,
+      { stops: string[]; glowColor: string }
+    > = {
+      silver: buildPalette("silver", BUCKETS),
+      cyan: buildPalette("cyan", BUCKETS),
+      amber: buildPalette("amber", BUCKETS),
+      green: buildPalette("green", BUCKETS),
+    };
 
-    // Typed arrays for zero-GC 60 FPS performance
-    const rawCells = data.cells;
+    // Defensive sanitizer handles both v3 records and pre-v3 Neon rows seamlessly
+    const rawCells = sanitizePortraitCells(data);
     const N = rawCells.length;
 
     const baseX = new Float32Array(N);
@@ -262,6 +555,12 @@ export function LivingAsciiCanvas({
     const leftEyeLums: number[] = [];
     const rightEyeLums: number[] = [];
 
+    let boxMinX = SRC_W;
+    let boxMaxX = 0;
+    let boxMinY = SRC_H;
+    let boxMaxY = 0;
+    let eyeCellCount = 0;
+
     for (let i = 0; i < N; i++) {
       const cell = rawCells[i];
       const col = cell[0] ?? 0;
@@ -275,8 +574,10 @@ export function LivingAsciiCanvas({
       const uOrEdge = cell[8] ?? 0;
       const vInt = cell[9] ?? 0;
 
-      baseX[i] = (col + 0.5) * CELL_W;
-      baseY[i] = (row + 0.5) * CELL_H;
+      const cx = (col + 0.5) * CELL_W;
+      const cy = (row + 0.5) * CELL_H;
+      baseX[i] = cx;
+      baseY[i] = cy;
       baseIdx[i] = idx;
       baseLum[i] = lum;
       regionArr[i] = reg;
@@ -284,7 +585,13 @@ export function LivingAsciiCanvas({
       hairStrand[i] = hs;
       hairZone[i] = hz;
 
+      if (col * CELL_W < boxMinX) boxMinX = col * CELL_W;
+      if ((col + 1) * CELL_W > boxMaxX) boxMaxX = (col + 1) * CELL_W;
+      if (row * CELL_H < boxMinY) boxMinY = row * CELL_H;
+      if ((row + 1) * CELL_H > boxMaxY) boxMaxY = (row + 1) * CELL_H;
+
       if (reg === R_EYE_L || reg === R_EYE_R) {
+        eyeCellCount++;
         eyeU[i] = uOrEdge / 100;
         eyeV[i] = vInt / 100;
         if (lum > 70) {
@@ -316,10 +623,30 @@ export function LivingAsciiCanvas({
       floatHold[i] = r3 > 0.76 ? 0.14 + (r3 - 0.76) * 0.72 : 0;
     }
 
+    if (boxMaxX <= boxMinX || boxMaxY <= boxMinY) {
+      const b = data.subjectBounds ?? [0.12, 0.04, 0.88, 1.0];
+      boxMinX = b[0] * SRC_W;
+      boxMinY = b[1] * SRC_H;
+      boxMaxX = b[2] * SRC_W;
+      boxMaxY = b[3] * SRC_H;
+    }
+
+    const subLeft = boxMinX;
+    const subTop = boxMinY;
+    const subRight = boxMaxX;
+    const subBottom = boxMaxY;
+    const subW = Math.max(SRC_W * 0.28, subRight - subLeft);
+    const subH = Math.max(SRC_H * 0.35, subBottom - subTop);
+    const subCx = (subLeft + subRight) * 0.5;
+    const subCy = (subTop + subBottom) * 0.5;
+    const faceBoxW = (data.faceBox?.w ?? 0.19) * SRC_W;
+    const hasEyes = data.hasEyes !== false && eyeCellCount > 0;
+
     const pickScleraLum = (samples: number[]): number => {
       if (samples.length === 0) return 152;
       samples.sort((a, b) => a - b);
-      const p75 = samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.75))];
+      const p75 =
+        samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.75))];
       return clamp(p75, 112, 198);
     };
     const leftScleraLum = pickScleraLum(leftEyeLums);
@@ -346,8 +673,58 @@ export function LivingAsciiCanvas({
     pendingSwapIdx.fill(-1);
     const dipTimer = new Float32Array(N);
 
+    // Offscreen Glyph Sprite Atlas state
+    let atlasFontSize = 0;
+    let atlasDpr = 0;
+    let atlasTheme: PaletteTheme | null = null;
+    let atlasSlotW = 0;
+    let atlasSlotH = 0;
+    let atlasSlotPxW = 0;
+    let atlasSlotPxH = 0;
+    let atlasReady = false;
+    let lastAtlasRebuildAt = 0;
+
+    const rebuildAtlas = (
+      fontSize: number,
+      curDpr: number,
+      curTheme: PaletteTheme,
+    ) => {
+      if (!atlasCtx) return;
+      const slotW = Math.max(8, Math.ceil(fontSize * 1.55));
+      const slotH = Math.max(8, Math.ceil(fontSize * 1.55));
+      const slotPxW = Math.max(8, Math.ceil(slotW * curDpr));
+      const slotPxH = Math.max(8, Math.ceil(slotH * curDpr));
+
+      atlasCanvas.width = RAMP_LEN * slotPxW;
+      atlasCanvas.height = BUCKETS * slotPxH;
+
+      atlasCtx.setTransform(curDpr, 0, 0, curDpr, 0, 0);
+      atlasCtx.clearRect(0, 0, RAMP_LEN * slotW, BUCKETS * slotH);
+      atlasCtx.font = `500 ${fontSize.toFixed(2)}px "SF Mono", "Menlo", "Consolas", "Liberation Mono", "Courier New", monospace`;
+      atlasCtx.textAlign = "center";
+      atlasCtx.textBaseline = "middle";
+
+      const stops = PALETTE_THEMES[curTheme].stops;
+      for (let b = 0; b < BUCKETS; b++) {
+        atlasCtx.fillStyle = stops[b];
+        const cy = b * slotH + slotH * 0.5;
+        for (let r = 1; r < RAMP_LEN; r++) {
+          atlasCtx.fillText(RAMP[r], r * slotW + slotW * 0.5, cy);
+        }
+      }
+
+      atlasFontSize = fontSize;
+      atlasDpr = curDpr;
+      atlasTheme = curTheme;
+      atlasSlotW = slotW;
+      atlasSlotH = slotH;
+      atlasSlotPxW = slotPxW;
+      atlasSlotPxH = slotPxH;
+      atlasReady = true;
+    };
+
     // =========================================================================
-    // 1. VIEWPORT & CAMERA SYSTEM (Phase 3 Cinematic Zoom, NO manual zoom-out)
+    // 1. FRAMED CAMERA SYSTEM (Clean #000000 Border Margin on All 4 Sides)
     // =========================================================================
     let vw = window.innerWidth;
     let vh = window.innerHeight;
@@ -372,28 +749,22 @@ export function LivingAsciiCanvas({
         canvas.style.width = `${vw}px`;
         canvas.style.height = `${vh}px`;
 
-        glowCanvas.width = Math.max(1, Math.round(vw * 0.28));
-        glowCanvas.height = Math.max(1, Math.round(vh * 0.28));
+        glowCanvas.width = Math.max(1, Math.round(vw * 0.2));
+        glowCanvas.height = Math.max(1, Math.round(vh * 0.2));
+        glowCanvas2.width = Math.max(1, Math.round(vw * 0.11));
+        glowCanvas2.height = Math.max(1, Math.round(vh * 0.11));
 
         const aspect = vw / Math.max(1, vh);
         if (aspect >= 1.28) {
-          const sH = vh / SRC_H;
-          const sW = (vw * 0.96) / Math.max(subW, SRC_W * 0.65);
-          this.baseScale = Math.min(sH, sW);
-          this.baseOffsetX = vw * 0.5 - subCx * this.baseScale;
-          this.baseOffsetY =
-            subBottom >= SRC_H * 0.94
-              ? vh - SRC_H * this.baseScale
-              : vh * 0.5 - subCy * this.baseScale;
+          // Desktop: fit active cell bbox inside 82% x 82% for balanced ~9% black frame margin
+          this.baseScale = Math.min((vw * 0.82) / subW, (vh * 0.82) / subH);
         } else {
-          // Mobile / tall portrait screens: fit active subject cleanly without horizontal overflow
-          this.baseScale = Math.min((vw * 0.94) / subW, (vh * 0.92) / subH);
-          this.baseOffsetX = vw * 0.5 - subCx * this.baseScale;
-          this.baseOffsetY =
-            subBottom >= SRC_H * 0.94 && aspect >= 0.9
-              ? vh - SRC_H * this.baseScale
-              : vh * 0.5 - subCy * this.baseScale;
+          // Mobile / portrait: fit inside 88% width x 80% height
+          this.baseScale = Math.min((vw * 0.88) / subW, (vh * 0.8) / subH);
         }
+        this.baseOffsetX = vw * 0.5 - subCx * this.baseScale;
+        this.baseOffsetY = vh * 0.5 - subCy * this.baseScale;
+        atlasReady = false;
       },
 
       update(elapsed: number) {
@@ -401,15 +772,17 @@ export function LivingAsciiCanvas({
         this.zoomProgress = zp;
 
         const aspect = vw / Math.max(1, vh);
-        const desiredCloseHeight = 345;
-        const desiredCloseWidth =
-          aspect < 1.0 ? Math.max(340, faceBoxW * 2.12) : 485;
+        const isMobile = aspect < 1.0;
+        const desiredCloseHeight = 445;
+        const desiredCloseWidth = isMobile
+          ? Math.max(360, faceBoxW * 2.25)
+          : 620;
         const closeScale = Math.min(
           vh / desiredCloseHeight,
           vw / desiredCloseWidth,
         );
-        const minZoomMult = aspect < 1.0 ? 1.32 : 1.45;
-        const maxZoomMult = aspect < 1.0 ? 1.72 : 1.98;
+        const minZoomMult = isMobile ? 1.18 : 1.24;
+        const maxZoomMult = isMobile ? 1.35 : 1.48;
         const targetScale = Math.max(
           this.baseScale * minZoomMult,
           Math.min(this.baseScale * maxZoomMult, closeScale),
@@ -417,31 +790,45 @@ export function LivingAsciiCanvas({
 
         const postZoom = smoothstep(ZOOM_END, ZOOM_END + 2.5, elapsed);
         const breathZoom =
-          postZoom * (Math.sin((elapsed - ZOOM_END) * 0.34) * 0.022);
+          postZoom * (Math.sin((elapsed - ZOOM_END) * 0.34) * 0.015);
         const breathPanX =
-          postZoom * (Math.sin((elapsed - ZOOM_END) * 0.23) * 4.5);
+          postZoom * (Math.sin((elapsed - ZOOM_END) * 0.23) * 3.0);
         const breathPanY =
-          postZoom * (Math.cos((elapsed - ZOOM_END) * 0.29) * 3.0);
+          postZoom * (Math.cos((elapsed - ZOOM_END) * 0.29) * 2.2);
 
-        const focusX = FACE_CX + breathPanX;
-        const focusY = FACE_CY + 6 + breathPanY;
+        const focusBaseX = hasEyes ? FACE_CX : subCx;
+        const focusBaseY = hasEyes ? FACE_CY + 6 : subTop + subH * 0.38;
+        const focusX = focusBaseX + breathPanX;
+        const focusY = focusBaseY + breathPanY;
 
         const curScale = this.baseScale + (targetScale - this.baseScale) * zp;
         const finalScale = curScale * (1 + breathZoom);
 
-        const closeOffsetX = vw * 0.5 - focusX * finalScale;
-        let closeOffsetY = vh * 0.495 - focusY * finalScale;
-        // Preserve gentle top crown headroom so upper hair never clips against viewport ceiling
+        let closeOffsetX = vw * 0.5 - focusX * finalScale;
+        let closeOffsetY = vh * 0.5 - focusY * finalScale;
+
+        // Enforce clean >= 6-8% border clearance on crown/sides/chin after zoom
+        const minTopClear = vh * 0.08;
+        const minSideClear = vw * 0.06;
         const crownScreenY = closeOffsetY + subTop * finalScale;
-        if (crownScreenY < 18) {
-          closeOffsetY += Math.min(28, 18 - crownScreenY);
+        if (crownScreenY < minTopClear) {
+          closeOffsetY += Math.min(vh * 0.09, minTopClear - crownScreenY);
+        }
+        const leftScreenX = closeOffsetX + subLeft * finalScale;
+        const rightScreenX = closeOffsetX + subRight * finalScale;
+        if (leftScreenX < minSideClear && rightScreenX > vw - minSideClear) {
+          closeOffsetX = vw * 0.5 - subCx * finalScale;
         }
 
         this.scale = finalScale;
-        this.offsetX = this.baseOffsetX + (closeOffsetX - this.baseOffsetX) * zp;
-        this.offsetY = this.baseOffsetY + (closeOffsetY - this.baseOffsetY) * zp;
+        this.offsetX =
+          this.baseOffsetX + (closeOffsetX - this.baseOffsetX) * zp;
+        this.offsetY =
+          this.baseOffsetY + (closeOffsetY - this.baseOffsetY) * zp;
 
-        canvas.dataset.zoom = (finalScale / Math.max(this.baseScale, 1e-4)).toFixed(3);
+        canvas.dataset.zoom = (
+          finalScale / Math.max(this.baseScale, 1e-4)
+        ).toFixed(3);
         canvas.dataset.scale = this.scale.toFixed(4);
         canvas.dataset.zoomProgress = zp.toFixed(3);
       },
@@ -473,7 +860,7 @@ export function LivingAsciiCanvas({
     }));
 
     // =========================================================================
-    // 3. LAYER 1: CONTINUOUS FLOWING HAIR + 54 STRAY DRIFT PARTICLES
+    // 3. LAYER 1: CONTINUOUS FLOWING HAIR + AUTONOMOUS GUSTS + STRAY PARTICLES
     // =========================================================================
     const STRAY_COUNT = 54;
     const strayParticles: Array<{
@@ -505,22 +892,34 @@ export function LivingAsciiCanvas({
       }
     }
 
-    function computeWindState(t: number) {
+    let autoGustProgress = 1; // >= 1 means inactive
+    let autoGustDir = 1;
+    let nextAutoGustIn = 8.5;
+
+    const triggerGustPulse = (dir = Math.random() < 0.5 ? 1 : -1) => {
+      autoGustProgress = 0;
+      autoGustDir = dir;
+    };
+    manualGustTriggerRef.current = () => triggerGustPulse(1);
+
+    function computeWindState(t: number, gustRibbon: number) {
       const gust =
         0.72 +
         0.28 * Math.sin(t * 0.41) +
         0.18 * Math.sin(t * 0.73 + 1.4) +
-        0.12 * Math.cos(t * 0.19 - 0.8);
+        0.12 * Math.cos(t * 0.19 - 0.8) +
+        gustRibbon * 0.58;
       const crossDraft =
-        Math.sin(t * 0.33 + 0.6) * 0.55 + Math.cos(t * 0.58) * 0.3;
+        Math.sin(t * 0.31) * 0.42 +
+        Math.cos(t * 0.53 + 1.1) * 0.24 +
+        gustRibbon * autoGustDir * 0.75;
       return { gust, crossDraft };
     }
 
     // =========================================================================
-    // 4. LAYER 5: INTERACTIVE POINTER/TOUCH REPULSION + 8 RIPPLE RINGS
+    // 4. LAYER 5: INTERACTIVE CURSOR/TOUCH + HOLD BREEZE + DOUBLE-TAP RIPPLES
     // =========================================================================
-    const MAX_RIPPLES = 8;
-    const ripples: Array<{
+    interface Ripple {
       x: number;
       y: number;
       radius: number;
@@ -528,9 +927,16 @@ export function LivingAsciiCanvas({
       strength: number;
       age: number;
       life: number;
-    }> = [];
+    }
+    const ripples: Ripple[] = [];
+    const MAX_RIPPLES = 8;
 
     const cursor = {
+      active: false,
+      pressing: false,
+      pressDur: 0,
+      isTouch: false,
+      presence: 0,
       sx: -9999,
       sy: -9999,
       smoothSx: -9999,
@@ -542,26 +948,39 @@ export function LivingAsciiCanvas({
       vx: 0,
       vy: 0,
       speed: 0,
-      active: false,
-      presence: 0, // 0 -> 1 over ~140ms on enter, 1 -> 0 over ~420ms on leave
-      isTouch: false,
-      idleTime: 10,
+      idleTime: 99,
       rippleCooldown: 0,
 
       onMove(clientX: number, clientY: number, isTouch = false) {
+        this.active = true;
+        this.isTouch = isTouch;
         this.sx = clientX;
         this.sy = clientY;
         if (this.smoothSx < -5000) {
           this.smoothSx = clientX;
           this.smoothSy = clientY;
         }
-        this.active = true;
-        this.isTouch = isTouch;
         this.idleTime = 0;
+      },
+
+      onPressStart(clientX: number, clientY: number, isTouch = false) {
+        this.pressing = true;
+        this.pressDur = 0;
+        this.onMove(clientX, clientY, isTouch);
+      },
+
+      onPressEnd(isTouch = false) {
+        this.pressing = false;
+        this.pressDur = 0;
+        if (isTouch) {
+          this.onLeave(true);
+        }
       },
 
       onLeave(keepTouchMomentum = false) {
         this.active = false;
+        this.pressing = false;
+        this.pressDur = 0;
         this.isTouch = false;
         if (!keepTouchMomentum) {
           this.vx *= 0.45;
@@ -573,9 +992,12 @@ export function LivingAsciiCanvas({
       update(dt: number) {
         this.idleTime += dt;
         this.rippleCooldown = Math.max(0, this.rippleCooldown - dt);
+        if (this.pressing) {
+          this.pressDur += dt;
+          this.idleTime = 0;
+        }
 
         if (this.active) {
-          // Smooth 140ms presence ramp-in + low-pass screen/portrait coordinate filter
           this.presence = Math.min(1, this.presence + dt / 0.14);
           const posFilter = 1 - Math.exp(-dt * 18.0);
           this.smoothSx += (this.sx - this.smoothSx) * posFilter;
@@ -616,7 +1038,6 @@ export function LivingAsciiCanvas({
             this.rippleCooldown = 0.11;
           }
         } else {
-          // Graceful ~420ms presence fade-out & momentum decay
           this.presence = Math.max(0, this.presence - dt / 0.42);
           const decay = Math.exp(-dt * 5.2);
           this.vx *= decay;
@@ -647,7 +1068,7 @@ export function LivingAsciiCanvas({
     };
 
     // =========================================================================
-    // 5. LAYER 2: PER-EYE VECTOR TRACKING, CONVERGENCE & ALMOND BLINKING
+    // 5. LAYER 2: SAME-DIRECTION SHARED-MIDPOINT GAZE + ALMOND BLINKING
     // =========================================================================
     const eyeSystem = {
       blink: 0,
@@ -675,16 +1096,27 @@ export function LivingAsciiCanvas({
       shimmerPulse: 0,
 
       triggerSoftBlink() {
-        if (this.forcedBlink === null && this.blinkState === "idle") {
+        if (hasEyes && this.forcedBlink === null && this.blinkState === "idle") {
           this.blinkState = "closing";
           this.blinkTimer = 0;
         }
       },
 
       update(dt: number, elapsed: number, faceBx: number, faceBy: number) {
+        if (!hasEyes) {
+          this.blink = 0;
+          this.gazeLX = 0;
+          this.gazeLY = 0;
+          this.gazeRX = 0;
+          this.gazeRY = 0;
+          return;
+        }
+
+        const holdFocus = cursor.pressing && cursor.pressDur > 0.14;
         const cursorActiveWeight =
           cursor.presence > 0.02
-            ? cursor.presence * clamp(1 - cursor.idleTime / 4.5, 0, 1)
+            ? cursor.presence *
+              (holdFocus ? 1.0 : clamp(1 - cursor.idleTime / 4.5, 0, 1))
             : 0;
 
         if (this.forcedBlink !== null) {
@@ -727,7 +1159,6 @@ export function LivingAsciiCanvas({
                 this.doubleBlinkPending = false;
                 this.nextBlinkIn = 0.19 + Math.random() * 0.11;
               } else if (cursorActiveWeight > 0.35 && cursor.speed > 25) {
-                // Slightly lower random blink rate while actively tracking moving cursor
                 this.nextBlinkIn = 4.0 + Math.random() * 4.5;
                 this.doubleBlinkPending = Math.random() < 0.12;
               } else {
@@ -746,7 +1177,8 @@ export function LivingAsciiCanvas({
         }
 
         if (cursorActiveWeight > 0.02 && elapsed > 4.2 && cursor.smoothSx > -5000) {
-          // Independent per-eye screen-projected centers -> smoothed cursor position
+          // Compute shared gaze direction from eye midpoint rotated by -avgTilt
+          // so left/right eyes always share identical direction sign outside the nose bridge
           const s = camera.scale;
           const ox = camera.offsetX;
           const oy = camera.offsetY;
@@ -756,56 +1188,51 @@ export function LivingAsciiCanvas({
           const eyeRSy = oy + (RIGHT_EYE_Y + faceBy) * s;
           const midSx = (eyeLSx + eyeRSx) * 0.5;
           const midSy = (eyeLSy + eyeRSy) * 0.5;
-          const interOcularPx = Math.max(40, Math.abs(eyeRSx - eyeLSx));
+          const interOcularPx = Math.max(36, Math.abs(eyeRSx - eyeLSx));
 
-          const normX = Math.max(85, Math.min(240, 95 * s));
-          const normY = Math.max(75, Math.min(200, 82 * s));
+          const normX = Math.max(85, Math.min(230, 95 * s));
+          const normY = Math.max(75, Math.min(190, 82 * s));
 
-          // Rotate delta vector by -eye.tilt into local almond axes
-          const dxL = cursor.smoothSx - eyeLSx;
-          const dyL = cursor.smoothSy - eyeLSy;
-          const ldx = dxL * cosLT + dyL * sinLT;
-          const ldy = -dxL * sinLT + dyL * cosLT;
+          const dx = cursor.smoothSx - midSx;
+          const dy = cursor.smoothSy - midSy;
+          const rdx = dx * cosAT + dy * sinAT;
+          const rdy = -dx * sinAT + dy * cosAT;
 
-          const dxR = cursor.smoothSx - eyeRSx;
-          const dyR = cursor.smoothSy - eyeRSy;
-          const rdx = dxR * cosRT + dyR * sinRT;
-          const rdy = -dxR * sinRT + dyR * cosRT;
+          const rawGazeX = clamp(
+            Math.atan(rdx / normX) * (2 / Math.PI) * 0.26,
+            -0.26,
+            0.26,
+          );
+          const rawGazeY = clamp(
+            Math.atan(rdy / normY) * (2 / Math.PI) * 0.16,
+            -0.16,
+            0.16,
+          );
 
-          // Subtle binocular convergence only when cursor is close between/in front of the eyes
+          // Tiny symmetric inward convergence <= ±0.032 strictly when cursor is right between the eyes
           const horizBand = clamp(
-            1 - Math.abs(cursor.smoothSx - midSx) / Math.max(45, interOcularPx * 0.85),
+            1 - Math.abs(dx) / Math.max(28, interOcularPx * 0.55),
             0,
             1,
           );
-          const vertBand = 1 - smoothstep(28 * s, 105 * s, Math.abs(cursor.smoothSy - midSy));
-          const conv = horizBand * vertBand * 0.022;
+          const vertBand = 1 - smoothstep(18 * s, 68 * s, Math.abs(dy));
+          const conv = horizBand * vertBand * 0.032;
 
-          const gxL = clamp(
-            Math.atan(ldx / normX) * (2 / Math.PI) * 0.27 + conv,
-            -0.27,
-            0.27,
-          );
-          const gyL = clamp(
-            Math.atan(ldy / normY) * (2 / Math.PI) * 0.17,
-            -0.17,
-            0.17,
-          );
-          const gxR = clamp(
-            Math.atan(rdx / normX) * (2 / Math.PI) * 0.27 - conv,
-            -0.27,
-            0.27,
-          );
-          const gyR = clamp(
-            Math.atan(rdy / normY) * (2 / Math.PI) * 0.17,
-            -0.17,
-            0.17,
-          );
+          const gxL = clamp(rawGazeX + conv, -0.27, 0.27);
+          const gxR = clamp(rawGazeX - conv, -0.27, 0.27);
 
-          this.targetLX = gxL * cursorActiveWeight + this.idleTargetX * (1 - cursorActiveWeight);
-          this.targetLY = gyL * cursorActiveWeight + this.idleTargetY * (1 - cursorActiveWeight);
-          this.targetRX = gxR * cursorActiveWeight + this.idleTargetX * (1 - cursorActiveWeight);
-          this.targetRY = gyR * cursorActiveWeight + this.idleTargetY * (1 - cursorActiveWeight);
+          this.targetLX =
+            gxL * cursorActiveWeight +
+            this.idleTargetX * (1 - cursorActiveWeight);
+          this.targetLY =
+            rawGazeY * cursorActiveWeight +
+            this.idleTargetY * (1 - cursorActiveWeight);
+          this.targetRX =
+            gxR * cursorActiveWeight +
+            this.idleTargetX * (1 - cursorActiveWeight);
+          this.targetRY =
+            rawGazeY * cursorActiveWeight +
+            this.idleTargetY * (1 - cursorActiveWeight);
         } else if (
           gyroRef.current.active &&
           (gyroEnabledRef.current || gyroAutoRef.current) &&
@@ -822,13 +1249,17 @@ export function LivingAsciiCanvas({
           this.targetRY = this.idleTargetY;
         }
 
-        // Two-stage eye-muscle filter: crisp initial saccade + silky exponential settle
+        // Two-stage eye-muscle filter: crisp initial saccade + silky settle
         const eyeStiff = 88.0;
         const eyeDamp = Math.exp(-dt * 18.0);
-        this.velLX = (this.velLX + (this.targetLX - this.gazeLX) * eyeStiff * dt) * eyeDamp;
-        this.velLY = (this.velLY + (this.targetLY - this.gazeLY) * eyeStiff * dt) * eyeDamp;
-        this.velRX = (this.velRX + (this.targetRX - this.gazeRX) * eyeStiff * dt) * eyeDamp;
-        this.velRY = (this.velRY + (this.targetRY - this.gazeRY) * eyeStiff * dt) * eyeDamp;
+        this.velLX =
+          (this.velLX + (this.targetLX - this.gazeLX) * eyeStiff * dt) * eyeDamp;
+        this.velLY =
+          (this.velLY + (this.targetLY - this.gazeLY) * eyeStiff * dt) * eyeDamp;
+        this.velRX =
+          (this.velRX + (this.targetRX - this.gazeRX) * eyeStiff * dt) * eyeDamp;
+        this.velRY =
+          (this.velRY + (this.targetRY - this.gazeRY) * eyeStiff * dt) * eyeDamp;
 
         this.gazeLX = clamp(this.gazeLX + this.velLX * dt, -0.28, 0.28);
         this.gazeLY = clamp(this.gazeLY + this.velLY * dt, -0.18, 0.18);
@@ -839,73 +1270,62 @@ export function LivingAsciiCanvas({
           0.5 + 0.5 * Math.sin(elapsed * 2.15) * Math.cos(elapsed * 0.87 + 0.5);
       },
 
-      evaluateEyeCell(i: number, origLum: number, isLeft: boolean) {
-        const u = eyeU[i];
-        const v = eyeV[i];
+      evaluateEyeCell(idx: number, lum: number, isLeft: boolean) {
+        const u = eyeU[idx];
+        const v = eyeV[idx];
         const b = this.blink;
         const gx = isLeft ? this.gazeLX : this.gazeRX;
         const gy = isLeft ? this.gazeLY : this.gazeRY;
-
-        // Upper-eyelid follows vertical gaze naturally (raises slightly looking up, lowers looking down)
-        const lidFollow = gy < 0 ? gy * 0.10 : gy * 0.14;
-        const lidTop = -1.06 + lidFollow + b * (1.76 - lidFollow);
-        const lidBot = 1.06 - b * 0.18;
-
-        const dome = Math.cos(u * 1.25) * 34 + Math.sin((v + 0.55) * 1.25) * 24;
-        const creaseShadow = smoothstep(-0.35, -1.0, v) * 36;
-        const microTex = (seedA[i] - 0.5) * 14;
-        const lidSkinLum = clamp(154 + dome - creaseShadow + microTex, 68, 212);
-
-        if (v < lidTop - 0.19) {
-          return { lum: lidSkinLum, shimmer: 0, isLidSkin: true };
-        }
-
-        if (b > 0.05 && v <= lidTop + 0.18) {
-          const edgeDist = Math.abs(v - lidTop) / 0.185;
-          const lashLum = 8 + edgeDist * edgeDist * 42;
-          return { lum: lashLum, shimmer: 0, isLidSkin: false };
-        }
-
-        if (b > 0.18 && v > lidBot) {
-          return {
-            lum: clamp(lidSkinLum * 0.9, 58, 185),
-            shimmer: 0,
-            isLidSkin: true,
-          };
-        }
-
-        let lum = origLum;
         const restU = isLeft ? leftRestU : rightRestU;
         const restV = isLeft ? leftRestV : rightRestV;
-        const scleraRef = isLeft ? leftScleraLum : rightScleraLum;
-        const irisRU = 0.42;
-        const irisRV = 0.66;
+        const baseScleraLum = isLeft ? leftScleraLum : rightScleraLum;
 
-        const dRest = Math.hypot((u - restU) / irisRU, (v - restV) / irisRV);
-        const dNew = Math.hypot(
-          (u - (restU + gx)) / irisRU,
-          (v - (restV + gy)) / irisRV,
-        );
+        const uSq = u * u;
+        const lidCurve = (1 - uSq * 0.3) * 0.96;
 
-        const mRest = 1 - smoothstep(0.55, 1.15, dRest);
-        const mNew = 1 - smoothstep(0.55, 1.15, dNew);
+        // Subtle natural upper/lower eyelid follow with vertical gaze
+        const upperGazeShift = gy < 0 ? gy * 0.1 : gy * 0.14;
+        const lidTop = clamp(-1.0 + b * (1.76 - (1 - lidCurve) * 0.3) + upperGazeShift, -1.05, 0.9);
+        const lidBot = 1.0 - b * (0.28 + (1 - lidCurve) * 0.15);
 
-        const deltaIris = mNew - mRest;
-        lum -= deltaIris * 124;
-
-        // Smooth blend with sampled bright sclera percentile (no harsh artificial white patch)
-        if (deltaIris < -0.08) {
-          const vacWeight = clamp((-deltaIris - 0.08) * 0.72, 0, 0.72);
-          const targetSclera = Math.max(lum, scleraRef);
-          lum = lum * (1 - vacWeight) + targetSclera * vacWeight;
+        if (v < lidTop || v > lidBot) {
+          const lashBand = Math.abs(v - lidTop);
+          if (b > 0.08 && lashBand < 0.18) {
+            return { lum: 38, shimmer: 0, isLidSkin: true };
+          }
+          const skinGrad = clamp(1 - (lidTop - v) * 0.55, 0.35, 1.0);
+          return { lum: 95 + skinGrad * 75, shimmer: 0, isLidSkin: true };
         }
 
-        // Specular catchlight with subtle corneal parallax (0.78x slower than iris rim)
-        const catchU = restU + gx * 0.78 + 0.18;
-        const catchV = restV + gy * 0.78 - 0.22;
-        const dCatch = Math.hypot((u - catchU) / 0.25, (v - catchV) / 0.36);
-        const catchAmt = (1 - smoothstep(0.0, 1.0, dCatch)) * (1 - b);
+        if (b > 0.1 && Math.abs(v - lidTop) < 0.14) {
+          return { lum: 42, shimmer: 0, isLidSkin: true };
+        }
 
+        const irisScaleX = 0.44;
+        const irisScaleY = 0.72;
+        const newU = restU + gx * 1.15;
+        const newV = restV + gy * 1.25;
+
+        const rOld = Math.hypot((u - restU) / irisScaleX, (v - restV) / irisScaleY);
+        const rNew = Math.hypot((u - newU) / irisScaleX, (v - newV) / irisScaleY);
+
+        const mOld = 1 - smoothstep(0.65, 1.15, rOld);
+        const mNew = 1 - smoothstep(0.65, 1.15, rNew);
+        const deltaIris = mNew - mOld;
+
+        if (deltaIris > 0.04) {
+          lum = lum * (1 - deltaIris * 0.88) + 22 * deltaIris * 0.88;
+        } else if (deltaIris < -0.04) {
+          const w = -deltaIris;
+          const sampledSclera = baseScleraLum - uSq * 18;
+          lum = lum * (1 - w * 0.82) + sampledSclera * (w * 0.82);
+        }
+
+        // Corneal parallax on catchlight highlight
+        const catchU = newU - 0.11 + gx * 0.18;
+        const catchV = newV - 0.22 + gy * 0.16;
+        const catchD = Math.hypot((u - catchU) / 0.17, (v - catchV) / 0.26);
+        const catchAmt = Math.max(0, 1 - catchD);
         const shimmerStrength = catchAmt * (0.72 + 0.28 * this.shimmerPulse);
         lum += catchAmt * (64 + 28 * this.shimmerPulse);
 
@@ -921,25 +1341,45 @@ export function LivingAsciiCanvas({
         };
       },
     };
+    manualBlinkTriggerRef.current = () => eyeSystem.triggerSoftBlink();
 
-    const onPointerDown = (e: PointerEvent) => {
-      const isTouch = e.pointerType === "touch";
-      cursor.onMove(e.clientX, e.clientY, isTouch);
-      const pxDown = camera.screenToPortraitX(e.clientX);
-      const pyDown = camera.screenToPortraitY(e.clientY);
-      if (Math.hypot(pxDown - FACE_CX, pyDown - FACE_CY) < faceBoxW * 0.95) {
-        eyeSystem.triggerSoftBlink();
-      }
+    let lastTapAt = 0;
+    let lastTapX = 0;
+    let lastTapY = 0;
+
+    const spawnShockwave = (pxDown: number, pyDown: number, strong: boolean) => {
       if (ripples.length >= MAX_RIPPLES) ripples.shift();
       ripples.push({
         x: pxDown,
         y: pyDown,
         radius: 8,
-        maxRadius: 160,
-        strength: 1.0,
+        maxRadius: strong ? 210 : 160,
+        strength: strong ? 1.35 : 1.0,
         age: 0,
-        life: 1.15,
+        life: strong ? 1.28 : 1.15,
       });
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      const isTouch = e.pointerType === "touch";
+      cursor.onPressStart(e.clientX, e.clientY, isTouch);
+      const pxDown = camera.screenToPortraitX(e.clientX);
+      const pyDown = camera.screenToPortraitY(e.clientY);
+      const nowMs = performance.now();
+      const isDoubleTap =
+        nowMs - lastTapAt < 320 &&
+        Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 42;
+      lastTapAt = nowMs;
+      lastTapX = e.clientX;
+      lastTapY = e.clientY;
+
+      if (
+        isDoubleTap ||
+        Math.hypot(pxDown - FACE_CX, pyDown - FACE_CY) < faceBoxW * 0.95
+      ) {
+        eyeSystem.triggerSoftBlink();
+      }
+      spawnShockwave(pxDown, pyDown, isDoubleTap);
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -948,9 +1388,7 @@ export function LivingAsciiCanvas({
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (e.pointerType === "touch") {
-        cursor.onLeave(true);
-      }
+      cursor.onPressEnd(e.pointerType === "touch");
     };
 
     const onPointerLeave = () => {
@@ -979,10 +1417,25 @@ export function LivingAsciiCanvas({
     let readySignaled = false;
     let lastMaxDispPx = 0;
     let frameTimeEmaMs = 16.6;
+    let usedAtlasLastFrame = false;
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        lastTime = performance.now();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     entranceTriggerRef.current = () => {
       startTime = performance.now();
       lastTime = startTime;
+      manualElapsed = null;
+      curOffX.fill(0);
+      curOffY.fill(0);
+      curVelX.fill(0);
+      curVelY.fill(0);
+      strandWakeX.fill(0);
+      strandWakeY.fill(0);
     };
 
     const fontTimeout = setTimeout(() => {
@@ -1000,7 +1453,6 @@ export function LivingAsciiCanvas({
       fontsReady = true;
     }
 
-    // Optional URL query inspection overrides (inactive during normal viewing)
     const params = new URLSearchParams(window.location.search);
     if (params.has("_t")) {
       const tVal = parseFloat(params.get("_t") ?? "");
@@ -1008,16 +1460,33 @@ export function LivingAsciiCanvas({
     }
     if (params.has("_blink")) {
       const bVal = parseFloat(params.get("_blink") ?? "");
-      if (!Number.isNaN(bVal)) eyeSystem.forcedBlink = clamp(bVal, 0, 1);
+      if (!Number.isNaN(bVal)) eyeSystem.forcedBlink = bVal;
     }
 
+    // =========================================================================
+    // 6. MAIN RENDER LOOP
+    // =========================================================================
     const renderFrame = (now: number) => {
-      const rawDt = (now - lastTime) * 0.001;
-      const dt = clamp(rawDt, 0.001, 0.033);
+      if (!active) return;
+
+      if (document.visibilityState === "hidden") {
+        lastTime = now;
+        rafId = requestAnimationFrame(renderFrame);
+        return;
+      }
+
+      const rawDtMs = now - lastTime;
+      const dt = pausedRef.current ? 0.001 : clamp(rawDtMs * 0.001, 0.001, 0.033);
+      if (rawDtMs > 0 && rawDtMs < 120) {
+        frameTimeEmaMs = frameTimeEmaMs * 0.9 + rawDtMs * 0.1;
+      }
       lastTime = now;
-      frameTimeEmaMs = frameTimeEmaMs * 0.9 + rawDt * 1000 * 0.1;
 
       const reduced = reducedMotion.matches;
+      const effectiveNow =
+        pausedRef.current && pausedToggleAtRef.current !== null
+          ? pausedToggleAtRef.current
+          : now;
       const elapsed =
         manualElapsed !== null
           ? manualElapsed
@@ -1025,9 +1494,24 @@ export function LivingAsciiCanvas({
             ? ZOOM_END + 1.0
             : holdEntranceRef.current
               ? 0
-              : (now - startTime) * 0.001;
+              : Math.max(0, (effectiveNow - startTime - pausedAccumMsRef.current) * 0.001);
 
-      const wind = computeWindState(elapsed);
+      // Autonomous gentle wind gusts every ~8.5-11.5s while idle
+      let gustRibbon = 0;
+      if (!reduced && !pausedRef.current && elapsed > REVEAL_END) {
+        if (autoGustProgress < 1) {
+          autoGustProgress = Math.min(1, autoGustProgress + dt / 2.6);
+          gustRibbon = Math.sin(autoGustProgress * Math.PI);
+        } else {
+          nextAutoGustIn -= dt;
+          if (nextAutoGustIn <= 0) {
+            nextAutoGustIn = 8.5 + Math.random() * 3.5;
+            triggerGustPulse(Math.random() < 0.5 ? 1 : -1);
+          }
+        }
+      }
+
+      const wind = computeWindState(elapsed, gustRibbon);
       const hairFlowStrength = reduced ? 0 : smoothstep(0.6, 5.4, elapsed);
       const liveRamp = reduced ? 0 : smoothstep(3.8, 6.2, elapsed);
       const breathPhase = elapsed * 1.15;
@@ -1037,8 +1521,10 @@ export function LivingAsciiCanvas({
       const faceBreathX = Math.sin(elapsed * 0.42) * 0.16 * liveRamp;
 
       camera.update(elapsed);
-      cursor.update(dt);
-      eyeSystem.update(dt, elapsed, faceBreathX, faceBreathY);
+      if (!pausedRef.current) {
+        cursor.update(dt);
+        eyeSystem.update(dt, elapsed, faceBreathX, faceBreathY);
+      }
 
       const wakeDecay = Math.exp(-dt * 7.5);
       for (let s = 0; s < 16; s++) {
@@ -1055,6 +1541,41 @@ export function LivingAsciiCanvas({
       const interactRamp = reduced ? 0 : smoothstep(2.5, 5.2, elapsed);
       const curRadius = 98;
       const curRadiusSq = curRadius * curRadius;
+      const spotRadius = 95;
+      const spotRadiusSq = spotRadius * spotRadius;
+      const contrastScale = contrastRef.current;
+
+      // Pre-compute spatial bounding boxes outside hot cell loop
+      const curActive =
+        !reduced &&
+        interactRamp > 0.01 &&
+        cursor.presence > 0.01 &&
+        cursor.px > -5000;
+      const cMinX = cursor.px - curRadius;
+      const cMaxX = cursor.px + curRadius;
+      const cMinY = cursor.py - curRadius;
+      const cMaxY = cursor.py + curRadius;
+      const holdBreeze = cursor.pressing && cursor.pressDur > 0.14;
+      const swirlMult = holdBreeze ? 0.34 : 0.16;
+
+      const rCount = ripples.length;
+      const rMinX = new Float32Array(rCount);
+      const rMaxX = new Float32Array(rCount);
+      const rMinY = new Float32Array(rCount);
+      const rMaxY = new Float32Array(rCount);
+      const rInnerSq = new Float32Array(rCount);
+      const rOuterSq = new Float32Array(rCount);
+      for (let r = 0; r < rCount; r++) {
+        const rp = ripples[r];
+        const outerR = rp.radius + 32;
+        const innerR = Math.max(0, rp.radius - 32);
+        rMinX[r] = rp.x - outerR;
+        rMaxX[r] = rp.x + outerR;
+        rMinY[r] = rp.y - outerR;
+        rMaxY[r] = rp.y + outerR;
+        rInnerSq[r] = innerR * innerR;
+        rOuterSq[r] = outerR * outerR;
+      }
 
       const subSteps = dt > 0.018 ? 2 : 1;
       const subDt = dt / subSteps;
@@ -1122,7 +1643,7 @@ export function LivingAsciiCanvas({
         let hairWaveCrest = 0;
         let hairW = 0;
 
-        // ---- LAYER 1: CONTINUOUS FLOWING HAIR ----
+        // ---- LAYER 1: CONTINUOUS FLOWING HAIR + AUTONOMOUS GUST RIBBONS ----
         if (reg === R_HAIR && !reduced) {
           const hw = hairWeight[i] * hairFlowStrength;
           hairW = hw;
@@ -1180,18 +1701,18 @@ export function LivingAsciiCanvas({
             waveCrest = 0.6 * w1 + 0.4 * w2;
           }
 
-          hairWaveCrest = waveCrest;
+          hairWaveCrest = waveCrest + gustRibbon * 0.42;
           px += waveX;
           py += waveY;
 
           if (elapsed >= tLock && charIdx > 0) {
-            const lumRipple = waveCrest * 26 * hw;
+            const lumRipple = hairWaveCrest * 26 * hw;
             lum = clamp(lum + lumRipple, 28, 255);
-            if (waveCrest > 0.62 && lum > 155) {
-              extraGlow += (waveCrest - 0.62) * 0.45 * hw;
+            if (hairWaveCrest > 0.62 && lum > 155) {
+              extraGlow += (hairWaveCrest - 0.62) * 0.45 * hw;
             }
           }
-        } else if (reg === R_EYE_L || reg === R_EYE_R) {
+        } else if (hasEyes && (reg === R_EYE_L || reg === R_EYE_R)) {
           // ---- LAYER 2: REALISTIC ALMOND ASCII EYES ----
           px += faceBreathX;
           py += faceBreathY;
@@ -1230,22 +1751,21 @@ export function LivingAsciiCanvas({
         // ---- LAYER 4: SINGLE-GLYPH LUMINANCE-DIP TRANSITION & BREATH ----
         if (
           !reduced &&
+          !pausedRef.current &&
           elapsed >= tLock &&
           baseIdx[i] > 0 &&
           reg !== R_BINDI &&
-          reg !== R_EYE_L &&
-          reg !== R_EYE_R
+          (!hasEyes || (reg !== R_EYE_L && reg !== R_EYE_R))
         ) {
           const flicker = Math.sin(
             elapsed * (1.35 + seedA[i] * 1.9) + seedB[i] * 62.8,
           );
           const breath = Math.sin(
-            elapsed * (0.45 + seedC[i] * 0.40) + seedA[i] * 31.4,
+            elapsed * (0.45 + seedC[i] * 0.4) + seedA[i] * 31.4,
           );
           const hiWeight = lum > 155 ? 1.0 : 0.55;
           lum = clamp(lum + (flicker * 10.5 + breath * 5.5) * hiWeight, 22, 255);
 
-          // Slow 2.6s-5.8s cycle + hair wave crest shifted by <= ±1 neighbor with hysteresis deadband
           const cyclePeriod = 2.6 + seedB[i] * 3.2;
           const slowShift =
             Math.sin((elapsed / cyclePeriod) * Math.PI * 2 + seedA[i] * 62.8) *
@@ -1290,27 +1810,41 @@ export function LivingAsciiCanvas({
           charIdx = curDisplayIdx[i];
         }
 
-        // ---- LAYER 5: INTERACTIVE CURSOR/TOUCH DISPLACEMENT & GAUSSIAN RIPPLES ----
+        // ---- LAYER 5: BBOX-CULLED PHYSICS, MAGNETIC BREEZE & CURSOR SPOTLIGHT ----
         let forceX = 0;
         let forceY = 0;
         let rippleGlint = 0;
 
-        if (!reduced && interactRamp > 0.01 && elapsed >= tLock) {
+        if (!reduced && !pausedRef.current && interactRamp > 0.01 && elapsed >= tLock) {
           const resp =
             reg === R_HAIR
               ? 1.72
               : reg === R_EYE_L || reg === R_EYE_R
                 ? 0.08
                 : reg === R_BINDI
-                  ? 0.20
+                  ? 0.2
                   : reg === R_FACE
-                    ? 0.40
+                    ? 0.4
                     : 0.92;
 
-          if (cursor.presence > 0.01 && cursor.px > -5000) {
+          if (
+            curActive &&
+            px >= cMinX &&
+            px <= cMaxX &&
+            py >= cMinY &&
+            py <= cMaxY
+          ) {
             const dx = px - cursor.px;
             const dy = py - cursor.py;
             const d2 = dx * dx + dy * dy;
+
+            // Soft radial cursor proximity spotlight (+10..19 lum)
+            if (d2 < spotRadiusSq && charIdx > 0) {
+              const spotGlow = Math.exp(-d2 / (2 * 38 * 38));
+              lum = clamp(lum + spotGlow * 18 * cursor.presence, 0, 255);
+              extraGlow += spotGlow * 0.14 * cursor.presence;
+            }
+
             if (d2 < curRadiusSq && d2 > 0.001) {
               const dist = Math.sqrt(d2);
               const falloff = 1 - dist / curRadius;
@@ -1319,12 +1853,12 @@ export function LivingAsciiCanvas({
               const nx = dx / dist;
               const ny = dy / dist;
 
-              const push = 290 * env * resp;
-              forceX += nx * push - ny * push * 0.16;
-              forceY += ny * push + nx * push * 0.16;
+              const push = (holdBreeze && reg === R_HAIR ? 345 : 290) * env * resp;
+              forceX += nx * push - ny * push * swirlMult;
+              forceY += ny * push + nx * push * swirlMult;
 
-              if (reg === R_HAIR && cursor.speed > 10) {
-                const drag = env * 0.52 * hairWeight[i];
+              if (reg === R_HAIR && (cursor.speed > 10 || holdBreeze)) {
+                const drag = env * (holdBreeze ? 0.68 : 0.52) * hairWeight[i];
                 const dVx = cursor.vx * drag;
                 const dVy = cursor.vy * drag;
                 forceX += dVx;
@@ -1334,25 +1868,34 @@ export function LivingAsciiCanvas({
                 strandWakeY[hsIdx] = clamp(strandWakeY[hsIdx] + dVy * 0.015, -36, 36);
               }
 
-              rippleGlint += env * 26 * resp;
+              rippleGlint += env * 24 * resp;
             }
           }
 
-          // Coherent hair-strand coupling so nearby strands part smoothly like silk
           if (reg === R_HAIR) {
             const hsIdx = hairStrand[i] & 15;
             forceX += strandWakeX[hsIdx] * hairWeight[i] * interactRamp;
             forceY += strandWakeY[hsIdx] * hairWeight[i] * interactRamp;
           }
 
-          // Soft Gaussian bell ripples (bandWidth = 32)
-          for (let r = 0; r < ripples.length; r++) {
+          for (let r = 0; r < rCount; r++) {
+            if (
+              px < rMinX[r] ||
+              px > rMaxX[r] ||
+              py < rMinY[r] ||
+              py > rMaxY[r]
+            ) {
+              continue;
+            }
             const rp = ripples[r];
             const dx = px - rp.x;
             const dy = py - rp.y;
-            const dist = Math.hypot(dx, dy);
+            const d2 = dx * dx + dy * dy;
+            if (d2 >= rOuterSq[r] || d2 <= rInnerSq[r] || d2 <= 1) continue;
+
+            const dist = Math.sqrt(d2);
             const band = Math.abs(dist - rp.radius);
-            if (band < 32 && dist > 1) {
+            if (band < 32) {
               const wave = Math.exp(-(band * band) / (2 * 11.5 * 11.5));
               const env = (1 - rp.age / rp.life) * rp.strength * wave;
               const nx = dx / dist;
@@ -1365,61 +1908,66 @@ export function LivingAsciiCanvas({
           }
         }
 
-        let vx = curVelX[i];
-        let vy = curVelY[i];
-        let ox = curOffX[i];
-        let oy = curOffY[i];
-        for (let step = 0; step < subSteps; step++) {
-          vx = (vx + (forceX - ox * springK) * subDt) * damping;
-          vy = (vy + (forceY - oy * springK) * subDt) * damping;
-          ox += vx * subDt;
-          oy += vy * subDt;
+        if (!pausedRef.current) {
+          let vx = curVelX[i];
+          let vy = curVelY[i];
+          let ox = curOffX[i];
+          let oy = curOffY[i];
+          for (let step = 0; step < subSteps; step++) {
+            vx = (vx + (forceX - ox * springK) * subDt) * damping;
+            vy = (vy + (forceY - oy * springK) * subDt) * damping;
+            ox += vx * subDt;
+            oy += vy * subDt;
+          }
+
+          const maxDisp =
+            reg === R_HAIR
+              ? 34
+              : reg === R_EYE_L || reg === R_EYE_R
+                ? 2.5
+                : reg === R_BINDI
+                  ? 5.0
+                  : reg === R_FACE
+                    ? 7.5
+                    : 20;
+          const dMag = Math.hypot(ox, oy);
+          if (dMag > maxDisp) {
+            const s = maxDisp / dMag;
+            ox *= s;
+            oy *= s;
+          }
+
+          curVelX[i] = vx;
+          curVelY[i] = vy;
+          curOffX[i] = ox;
+          curOffY[i] = oy;
+
+          const dispPx = dMag * scale;
+          if (dispPx > frameMaxDispPx) frameMaxDispPx = dispPx;
+
+          if (reg === R_HAIR && dMag > 1.5 && charIdx > 0) {
+            lum = clamp(lum + dMag * 1.15 * hairW, 0, 255);
+            extraGlow += Math.min(0.28, dMag * 0.012 * hairW);
+          }
         }
 
-        const maxDisp =
-          reg === R_HAIR
-            ? 34
-            : reg === R_EYE_L || reg === R_EYE_R
-              ? 2.8
-              : reg === R_BINDI
-                ? 5.0
-                : reg === R_FACE
-                  ? 7.5
-                  : 20;
-        const dMag = Math.hypot(ox, oy);
-        if (dMag > maxDisp) {
-          const s = maxDisp / dMag;
-          ox *= s;
-          oy *= s;
-        }
-
-        curVelX[i] = vx;
-        curVelY[i] = vy;
-        curOffX[i] = ox;
-        curOffY[i] = oy;
-
-        px += ox;
-        py += oy;
-
-        const dispPx = dMag * scale;
-        if (dispPx > frameMaxDispPx) frameMaxDispPx = dispPx;
-
-        // Delicate silver luminance sheen along parted hair wave crests
-        if (reg === R_HAIR && dMag > 1.5 && charIdx > 0) {
-          lum = clamp(lum + dMag * 1.15 * hairW, 0, 255);
-          extraGlow += Math.min(0.28, dMag * 0.012 * hairW);
-        }
+        px += curOffX[i];
+        py += curOffY[i];
 
         if (rippleGlint > 0.5 && charIdx > 0) {
           lum = clamp(lum + rippleGlint, 0, 255);
           extraGlow += Math.min(0.45, rippleGlint / 90);
         }
 
+        // Apply client-side contrast adjustment cleanly without any backend roundtrip
+        if (contrastScale !== 1.0 && lum > 0) {
+          lum = clamp((lum - 128) * contrastScale + 128, 0, 255);
+        }
+
         if (charIdx <= 0 || lum < 16) continue;
 
         const sx = offX + px * scale;
         const sy = offY + py * scale;
-
         if (sx < -24 || sx > vw + 24 || sy < -24 || sy > vh + 24) continue;
 
         const bIdx = clamp(
@@ -1433,9 +1981,9 @@ export function LivingAsciiCanvas({
         bucketX[bIdx][pos] = sx;
         bucketY[bIdx][pos] = sy;
 
-        if (lum > 205 || extraGlow > 0.18) {
+        if (glowEnabledRef.current && (lum > 205 || extraGlow > 0.18)) {
           const gStrength = clamp(
-            ((lum - 196) / 59) * 0.50 + extraGlow,
+            ((lum - 196) / 59) * 0.5 + extraGlow,
             0.1,
             1.0,
           );
@@ -1531,47 +2079,95 @@ export function LivingAsciiCanvas({
       }
 
       // =====================================================================
-      // RENDER PASS 1: PURE #000000 BACKGROUND + CRISP RETINA ASCII CHARS
+      // RENDER PASS 1: PURE #000000 + OFFSCREEN SPRITE ATLAS FAST PATH
       // =====================================================================
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = "#000000";
       ctx.fillRect(0, 0, vw, vh);
 
+      const activeTheme = themeRef.current;
+      const palette = PALETTE_THEMES[activeTheme];
       const fontSize = Math.max(
         5.5,
         Math.min(CELL_H * scale * 1.04, CELL_W * scale * 1.62),
       );
-      ctx.font = `500 ${fontSize.toFixed(2)}px "SF Mono", "Menlo", "Consolas", "Liberation Mono", "Courier New", monospace`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
 
-      for (let b = 0; b < BUCKETS; b++) {
-        const cnt = bucketCnt[b];
-        if (cnt === 0) continue;
-        ctx.fillStyle = PALETTE[b];
-        const chars = bucketChar[b];
-        const xs = bucketX[b];
-        const ys = bucketY[b];
-        for (let j = 0; j < cnt; j++) {
-          ctx.fillText(RAMP[chars[j]] ?? " ", xs[j], ys[j]);
+      const scaleDrift =
+        atlasFontSize > 0
+          ? Math.abs(fontSize - atlasFontSize) / atlasFontSize
+          : 1;
+      if (
+        !atlasReady ||
+        atlasTheme !== activeTheme ||
+        atlasDpr !== dpr ||
+        (scaleDrift > 0.12 && now - lastAtlasRebuildAt > 70)
+      ) {
+        rebuildAtlas(fontSize, dpr, activeTheme);
+        lastAtlasRebuildAt = now;
+      }
+
+      const canUseAtlas = atlasReady && scaleDrift <= 0.15;
+      usedAtlasLastFrame = canUseAtlas;
+
+      if (canUseAtlas) {
+        const halfW = atlasSlotW * 0.5;
+        const halfH = atlasSlotH * 0.5;
+        for (let b = 0; b < BUCKETS; b++) {
+          const cnt = bucketCnt[b];
+          if (cnt === 0) continue;
+          const srcY = b * atlasSlotPxH;
+          const chars = bucketChar[b];
+          const xs = bucketX[b];
+          const ys = bucketY[b];
+          for (let j = 0; j < cnt; j++) {
+            const cIdx = chars[j];
+            if (cIdx <= 0 || cIdx >= RAMP_LEN) continue;
+            ctx.drawImage(
+              atlasCanvas,
+              cIdx * atlasSlotPxW,
+              srcY,
+              atlasSlotPxW,
+              atlasSlotPxH,
+              xs[j] - halfW,
+              ys[j] - halfH,
+              atlasSlotW,
+              atlasSlotH,
+            );
+          }
+        }
+      } else {
+        ctx.font = `500 ${fontSize.toFixed(2)}px "SF Mono", "Menlo", "Consolas", "Liberation Mono", "Courier New", monospace`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (let b = 0; b < BUCKETS; b++) {
+          const cnt = bucketCnt[b];
+          if (cnt === 0) continue;
+          ctx.fillStyle = palette.stops[b];
+          const chars = bucketChar[b];
+          const xs = bucketX[b];
+          const ys = bucketY[b];
+          for (let j = 0; j < cnt; j++) {
+            ctx.fillText(RAMP[chars[j]] ?? " ", xs[j], ys[j]);
+          }
         }
       }
 
       // =====================================================================
-      // RENDER PASS 2: SUBTLE SILVER-WHITE QUARTER-RES BLOOM
+      // RENDER PASS 2: GPU-FRIENDLY BILINEAR MULTI-STAGE BLOOM (NO ctx.filter)
       // =====================================================================
-      if (glowCnt > 0 && glowCtx) {
+      if (glowEnabledRef.current && glowCnt > 0 && glowCtx) {
         const gw = glowCanvas.width;
         const gh = glowCanvas.height;
         const gsx = gw / vw;
         const gsy = gh / vh;
 
+        glowCtx.setTransform(1, 0, 0, 1, 0, 0);
         glowCtx.clearRect(0, 0, gw, gh);
-        const gFontSize = Math.max(2.5, fontSize * gsy * 1.12);
+        const gFontSize = Math.max(2.2, fontSize * gsy);
         glowCtx.font = `600 ${gFontSize.toFixed(2)}px "SF Mono", "Menlo", "Consolas", monospace`;
         glowCtx.textAlign = "center";
         glowCtx.textBaseline = "middle";
-        glowCtx.fillStyle = "rgba(236, 244, 255, 0.85)";
+        glowCtx.fillStyle = palette.glowColor;
 
         for (let j = 0; j < glowCnt; j++) {
           if (glowAlpha[j] > 0.22) {
@@ -1584,14 +2180,38 @@ export function LivingAsciiCanvas({
         }
 
         ctx.save();
+        ctx.imageSmoothingEnabled = true;
         ctx.globalCompositeOperation = "lighter";
-        ctx.globalAlpha = 0.22;
-        if ("filter" in ctx && frameTimeEmaMs < 24) {
-          ctx.filter = "blur(3.0px)";
-        }
+        ctx.globalAlpha = 0.24;
         ctx.drawImage(glowCanvas, 0, 0, vw, vh);
+
+        if (glowCtx2 && frameTimeEmaMs < 24) {
+          const gw2 = glowCanvas2.width;
+          const gh2 = glowCanvas2.height;
+          glowCtx2.setTransform(1, 0, 0, 1, 0, 0);
+          glowCtx2.clearRect(0, 0, gw2, gh2);
+          glowCtx2.imageSmoothingEnabled = true;
+          glowCtx2.drawImage(glowCanvas, 0, 0, gw2, gh2);
+          ctx.globalAlpha = 0.14;
+          ctx.drawImage(glowCanvas2, 0, 0, vw, vh);
+        }
         ctx.restore();
       }
+
+      // Subtle gallery vignette border (outer 12% gently anchors into #000000 frame)
+      const rad = Math.max(vw, vh) * 0.72;
+      const vig = ctx.createRadialGradient(
+        vw * 0.5,
+        vh * 0.5,
+        rad * 0.62,
+        vw * 0.5,
+        vh * 0.5,
+        rad,
+      );
+      vig.addColorStop(0, "rgba(0,0,0,0)");
+      vig.addColorStop(1, "rgba(0,0,0,0.42)");
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, vw, vh);
 
       renderedFrames++;
       if (!readySignaled && renderedFrames >= 2 && fontsReady) {
@@ -1636,16 +2256,37 @@ export function LivingAsciiCanvas({
           cursorPresence: cursor.presence,
           maxDispPx: lastMaxDispPx,
           ripples: ripples.length,
+          avgFrameMs: frameTimeEmaMs,
+          usingAtlas: usedAtlasLastFrame,
+          theme: themeRef.current,
+          hasEyes,
+          screenBbox: {
+            left: offXGlobal(subLeft, camera),
+            top: offYGlobal(subTop, camera),
+            right: offXGlobal(subRight, camera),
+            bottom: offYGlobal(subBottom, camera),
+          },
         };
       },
     };
 
+    function offXGlobal(px: number, cam: typeof camera) {
+      return cam.offsetX + px * cam.scale;
+    }
+    function offYGlobal(py: number, cam: typeof camera) {
+      return cam.offsetY + py * cam.scale;
+    }
+
     rafId = requestAnimationFrame(renderFrame);
 
     return () => {
+      active = false;
       clearTimeout(fontTimeout);
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       entranceTriggerRef.current = null;
+      manualGustTriggerRef.current = null;
+      manualBlinkTriggerRef.current = null;
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
@@ -1664,4 +2305,4 @@ export function LivingAsciiCanvas({
       className="fixed inset-0 block h-dvh w-screen touch-none bg-black select-none"
     />
   );
-}
+});
