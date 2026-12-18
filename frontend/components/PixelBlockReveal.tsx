@@ -10,7 +10,7 @@ interface PixelBlockRevealProps {
 }
 
 const TOTAL_TILES = 60; // 10x6 on desktop (>= sm), 6x10 on mobile (< sm)
-const TILE_FADE_MS = 280;
+const TILE_FADE_MS = 220;
 
 function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
@@ -24,7 +24,7 @@ export function PixelBlockReveal({
   active,
   onComplete,
   onQuarterReach,
-  durationMs = 1020,
+  durationMs = 600,
 }: PixelBlockRevealProps) {
   const tileRefs = useRef<Array<HTMLDivElement | null>>([]);
   const onCompleteRef = useRef(onComplete);

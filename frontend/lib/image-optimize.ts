@@ -6,8 +6,8 @@ const SKIP_OPTIMIZE_MIMES = new Set([
   "image/svg+xml",
 ]);
 
-const MAX_DIMENSION = 1400;
-const MAX_PASSTHROUGH_BYTES = 900_000;
+const MAX_DIMENSION = 1024;
+const MAX_PASSTHROUGH_BYTES = 650_000;
 
 function loadImageElement(file: File): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -126,7 +126,7 @@ export async function optimizeImageForUpload(file: File): Promise<File> {
       canvas.toBlob(
         (b) => resolve(b),
         "image/jpeg",
-        0.9,
+        0.88,
       );
     });
     if (!blob || blob.size === 0) {

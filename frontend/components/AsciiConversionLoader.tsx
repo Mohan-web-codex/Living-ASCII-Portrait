@@ -83,9 +83,9 @@ export function AsciiConversionLoader({
   const bandText =
     progress >= 99.5 || isCompleting || isDoneStage
       ? "READY"
-      : elapsedMs < 1800
+      : elapsedMs < 900
         ? "PREPARING"
-        : elapsedMs < 3800
+        : elapsedMs < 2200
           ? "MAPPING"
           : "ENCODING";
 
@@ -93,12 +93,12 @@ export function AsciiConversionLoader({
   let showPulsingEllipsis = false;
   if (isCompleting || isDoneStage || progress >= 99.5) {
     caption = "Ready";
-  } else if (elapsedMs >= 6200) {
+  } else if (elapsedMs >= 4000) {
     caption = "Finalizing";
     showPulsingEllipsis = true;
-  } else if (elapsedMs >= 3800) {
+  } else if (elapsedMs >= 2200) {
     caption = "Encoding ASCII";
-  } else if (elapsedMs >= 1800) {
+  } else if (elapsedMs >= 900) {
     caption = "Mapping features";
   }
 
@@ -119,7 +119,7 @@ export function AsciiConversionLoader({
       {/* Solid #000000 curtain tiles lifting radially once route + 2 canvas rAF frames are ready */}
       <PixelBlockReveal
         active={isRevealing}
-        durationMs={950}
+        durationMs={600}
         onQuarterReach={onWipeQuarterReach}
         onComplete={onWipeComplete}
       />

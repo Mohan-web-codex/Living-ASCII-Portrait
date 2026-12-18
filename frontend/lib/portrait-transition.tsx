@@ -259,7 +259,7 @@ export function PortraitTransitionProvider({
       const reducedMotion = window.matchMedia(
         "(prefers-reduced-motion: reduce)",
       ).matches;
-      const minShowcaseMs = reducedMotion ? 320 : 1850;
+      const minShowcaseMs = reducedMotion ? 220 : 900;
       const startedAt = performance.now();
       let lastNow = startedAt;
 
@@ -289,39 +289,32 @@ export function PortraitTransitionProvider({
         const elapsedSec = elapsedMs * 0.001;
 
         if (!apiDone || elapsedMs < minShowcaseMs) {
-          // Slow-to-fast progressive momentum curve:
-          // 0.0s - 1.8s: calm deliberate ramp (0% -> ~14%)
-          // 1.8s - 3.8s: picking up pace (~14% -> ~36%)
-          // 3.8s - 6.2s: noticeably faster glide (~36% -> ~66%)
-          // > 6.2s: continuous smooth momentum creep up toward 96.5%
+          // Balanced slow-to-fast progressive curve:
+          // 0.0s - 0.9s: smooth calm start (0% -> ~38%)
+          // 0.9s - 2.2s: accelerating glide (~38% -> ~72%)
+          // > 2.2s: continuous smooth momentum creep toward 97% (never freezes on cold starts)
           let targetPct: number;
-          if (elapsedSec <= 1.8) {
-            const t1 = Math.max(0, Math.min(1, elapsedSec / 1.8));
-            targetPct = 14 * Math.pow(t1, 1.45);
+          if (elapsedSec <= 0.9) {
+            const t1 = Math.max(0, Math.min(1, elapsedSec / 0.9));
+            targetPct = 38 * Math.pow(t1, 1.28);
             if (Number.isFinite(targetPct)) {
               displayPct = Math.max(displayPct, targetPct);
             }
-          } else if (elapsedSec <= 3.8) {
-            const t2 = Math.max(0, Math.min(1, (elapsedSec - 1.8) / 2.0));
-            targetPct = 14 + 22 * Math.pow(t2, 1.18);
-            if (Number.isFinite(targetPct)) {
-              displayPct = Math.max(displayPct, targetPct);
-            }
-          } else if (elapsedSec <= 6.2) {
-            const t3 = Math.max(0, Math.min(1, (elapsedSec - 3.8) / 2.4));
-            targetPct = 36 + 30 * Math.pow(t3, 1.05);
+          } else if (elapsedSec <= 2.2) {
+            const t2 = Math.max(0, Math.min(1, (elapsedSec - 0.9) / 1.3));
+            targetPct = 38 + 34 * Math.pow(t2, 1.08);
             if (Number.isFinite(targetPct)) {
               displayPct = Math.max(displayPct, targetPct);
             }
           } else {
-            displayPct = Math.max(displayPct, 66);
-            displayPct += (96.5 - displayPct) * (1 - Math.exp(-dt * 0.42));
+            displayPct = Math.max(displayPct, 72);
+            displayPct += (97.0 - displayPct) * (1 - Math.exp(-dt * 0.65));
           }
 
           setState((prev) => ({
             ...prev,
             stage: "uploading",
-            progress: Math.min(96.5, displayPct),
+            progress: Math.min(97.0, displayPct),
             elapsedMs,
           }));
           progressRafRef.current = requestAnimationFrame(tick);
@@ -330,12 +323,12 @@ export function PortraitTransitionProvider({
 
         if (finishStartedAt === 0 && apiResult) {
           finishStartedAt = now;
-          finishStartProgress = Math.min(96.5, displayPct);
+          finishStartProgress = Math.min(97.0, displayPct);
           router.prefetch(`/${apiResult.slug}`);
         }
 
-        // Smooth easeInOutQuad acceleration from currentPct -> 100% over ~540ms
-        const rampDur = reducedMotion ? 140 : 540;
+        // Smooth easeInOutQuad acceleration from currentPct -> 100% over ~360ms
+        const rampDur = reducedMotion ? 110 : 360;
         const rampP = Math.min(1, (now - finishStartedAt) / rampDur);
         const eased = easeInOutQuad(rampP);
         const pct = finishStartProgress + (100 - finishStartProgress) * eased;
@@ -352,7 +345,7 @@ export function PortraitTransitionProvider({
         } else if (apiResult && !completingDispatched) {
           completingDispatched = true;
           const slug = apiResult.slug;
-          const holdMs = reducedMotion ? 60 : 180;
+          const holdMs = reducedMotion ? 40 : 120;
           holdTimerRef.current = setTimeout(() => {
             targetSlugRef.current = slug;
             setState((prev) => ({
@@ -417,6 +410,7 @@ export function PortraitTransitionProvider({
           }
           apiResult = record;
           apiDone = true;
+          router.prefetch(`/${record.slug}`);
         } catch (err: unknown) {
           if (controller.signal.aborted) return;
           apiFailed = true;
