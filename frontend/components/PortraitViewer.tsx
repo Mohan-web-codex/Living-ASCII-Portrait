@@ -67,6 +67,7 @@ export function PortraitViewer({ slug }: { slug: string }) {
   const [contrast, setContrast] = useState(1.0);
   const [glowEnabled, setGlowEnabled] = useState(true);
   const [paused, setPaused] = useState(false);
+  const [exportingPng, setExportingPng] = useState(false);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -206,9 +207,16 @@ export function PortraitViewer({ slug }: { slug: string }) {
     canvasHandleRef.current?.replay();
   }, []);
 
-  const handleSavePng = useCallback(() => {
+  const handleSavePng = useCallback(async () => {
     if (!record) return;
-    void canvasHandleRef.current?.exportPng(record.slug || record.recipientName);
+    setExportingPng(true);
+    try {
+      await canvasHandleRef.current?.exportPng(
+        record.slug || record.recipientName,
+      );
+    } finally {
+      setTimeout(() => setExportingPng(false), 180);
+    }
   }, [record]);
 
   // Dismiss popover on Esc / outside click
@@ -260,7 +268,7 @@ export function PortraitViewer({ slug }: { slug: string }) {
         void handleCopyLink();
       } else if (key === "s") {
         e.preventDefault();
-        handleSavePng();
+        void handleSavePng();
       }
     };
 
@@ -307,7 +315,9 @@ export function PortraitViewer({ slug }: { slug: string }) {
       : record.occasion;
 
   return (
-    <div className="relative h-dvh w-screen overflow-hidden bg-black">
+    <div
+      className={`relative h-dvh w-screen overflow-hidden bg-black ${exportingPng ? "cursor-none" : ""}`}
+    >
       <LivingAsciiCanvas
         key={record.slug}
         ref={canvasHandleRef}

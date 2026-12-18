@@ -228,6 +228,10 @@ export const LivingAsciiCanvas = forwardRef<
   const entranceTriggerRef = useRef<(() => void) | null>(null);
   const manualGustTriggerRef = useRef<(() => void) | null>(null);
   const manualBlinkTriggerRef = useRef<(() => void) | null>(null);
+  const renderCleanSnapshotRef = useRef<(() => HTMLCanvasElement | null) | null>(
+    null,
+  );
+  const clearCursorTriggerRef = useRef<(() => void) | null>(null);
   const pausedToggleAtRef = useRef<number | null>(null);
   const pausedAccumMsRef = useRef<number>(0);
 
@@ -297,17 +301,13 @@ export const LivingAsciiCanvas = forwardRef<
         manualBlinkTriggerRef.current?.();
       },
       async exportPng(label?: string) {
-        const srcCanvas = canvasRef.current;
-        if (!srcCanvas) return;
-        const outCanvas = document.createElement("canvas");
-        outCanvas.width = srcCanvas.width;
-        outCanvas.height = srcCanvas.height;
+        // Clear any live cursor/hover interaction and render an undisturbed settled frame offscreen
+        clearCursorTriggerRef.current?.();
+        const outCanvas = renderCleanSnapshotRef.current?.();
+        if (!outCanvas) return;
+
         const octx = outCanvas.getContext("2d", { alpha: false });
         if (!octx) return;
-
-        octx.fillStyle = "#000000";
-        octx.fillRect(0, 0, outCanvas.width, outCanvas.height);
-        octx.drawImage(srcCanvas, 0, 0);
 
         // Subtle geometric M emblem & Living ASCII caption in bottom-right corner of snapshot
         const scalePx = Math.max(1, outCanvas.width / Math.max(1, window.innerWidth));
@@ -1006,8 +1006,8 @@ export const LivingAsciiCanvas = forwardRef<
         }
 
         if (this.active) {
-          this.presence = Math.min(1, this.presence + dt / 0.14);
-          const posFilter = 1 - Math.exp(-dt * 18.0);
+          this.presence = Math.min(1, this.presence + dt / 0.11);
+          const posFilter = 1 - Math.exp(-dt * 22.0);
           this.smoothSx += (this.sx - this.smoothSx) * posFilter;
           this.smoothSy += (this.sy - this.smoothSy) * posFilter;
 
@@ -1025,28 +1025,28 @@ export const LivingAsciiCanvas = forwardRef<
 
           const rawVx = (this.px - this.prevPx) / Math.max(dt, 0.008);
           const rawVy = (this.py - this.prevPy) / Math.max(dt, 0.008);
-          const velFilter = 1 - Math.exp(-dt * 14.0);
+          const velFilter = 1 - Math.exp(-dt * 16.0);
           this.vx += (clamp(rawVx, -900, 900) - this.vx) * velFilter;
           this.vy += (clamp(rawVy, -900, 900) - this.vy) * velFilter;
           this.speed = Math.hypot(this.vx, this.vy);
           this.prevPx = this.px;
           this.prevPy = this.py;
 
-          if (this.speed > 55 && this.rippleCooldown <= 0) {
+          if (this.speed > 65 && this.rippleCooldown <= 0) {
             if (ripples.length >= MAX_RIPPLES) ripples.shift();
             ripples.push({
               x: this.px,
               y: this.py,
-              radius: 10,
-              maxRadius: 100 + Math.min(85, this.speed * 0.14),
-              strength: Math.min(1.0, 0.35 + this.speed / 480),
+              radius: 6,
+              maxRadius: 68 + Math.min(54, this.speed * 0.09),
+              strength: Math.min(0.95, 0.32 + this.speed / 520),
               age: 0,
-              life: 0.98,
+              life: 0.88,
             });
             this.rippleCooldown = 0.11;
           }
         } else {
-          this.presence = Math.max(0, this.presence - dt / 0.42);
+          this.presence = Math.max(0, this.presence - dt / 0.34);
           const decay = Math.exp(-dt * 5.2);
           this.vx *= decay;
           this.vy *= decay;
@@ -1424,8 +1424,132 @@ export const LivingAsciiCanvas = forwardRef<
     let fontsReady = false;
     let readySignaled = false;
     let lastMaxDispPx = 0;
+    let lastFaceDispPx = 0;
+    let lastHairDispPx = 0;
     let frameTimeEmaMs = 16.6;
     let usedAtlasLastFrame = false;
+
+    clearCursorTriggerRef.current = () => {
+      cursor.active = false;
+      cursor.pressing = false;
+      cursor.presence = 0;
+      cursor.vx = 0;
+      cursor.vy = 0;
+      cursor.speed = 0;
+      cursor.px = -9999;
+      cursor.py = -9999;
+      cursor.prevPx = -9999;
+      cursor.prevPy = -9999;
+      cursor.smoothSx = -9999;
+      cursor.smoothSy = -9999;
+      ripples.length = 0;
+    };
+
+    renderCleanSnapshotRef.current = () => {
+      const snapW = canvas.width || Math.round(vw * dpr);
+      const snapH = canvas.height || Math.round(vh * dpr);
+      const outCanvas = document.createElement("canvas");
+      outCanvas.width = snapW;
+      outCanvas.height = snapH;
+      const sctx = outCanvas.getContext("2d", { alpha: false });
+      if (!sctx) return null;
+
+      // Compute clean settled Phase 3 framing with zero hover displacement, cursor, ripples, or blink
+      camera.update(ZOOM_END);
+      const sScale = camera.scale;
+      const sOffX = camera.offsetX;
+      const sOffY = camera.offsetY;
+      const activeTheme = themeRef.current;
+      const palette = PALETTE_THEMES[activeTheme];
+      const contrastScale = contrastRef.current;
+      const snapFontSize = Math.max(
+        4.6,
+        Math.min(CELL_H * sScale * 1.03, CELL_W * sScale * 1.6),
+      );
+
+      sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      sctx.fillStyle = "#000000";
+      sctx.fillRect(0, 0, vw, vh);
+      sctx.font = `500 ${snapFontSize.toFixed(2)}px "SF Mono", "Menlo", "Consolas", "Liberation Mono", "Courier New", monospace`;
+      sctx.textAlign = "center";
+      sctx.textBaseline = "middle";
+
+      const snapGlowCanvas = document.createElement("canvas");
+      snapGlowCanvas.width = Math.max(1, Math.round(vw * 0.2));
+      snapGlowCanvas.height = Math.max(1, Math.round(vh * 0.2));
+      const sgCtx = snapGlowCanvas.getContext("2d", { alpha: true });
+      const gsx = snapGlowCanvas.width / vw;
+      const gsy = snapGlowCanvas.height / vh;
+      if (sgCtx && glowEnabledRef.current) {
+        const gFontSize = Math.max(2.2, snapFontSize * gsy);
+        sgCtx.font = `600 ${gFontSize.toFixed(2)}px "SF Mono", "Menlo", "Consolas", monospace`;
+        sgCtx.textAlign = "center";
+        sgCtx.textBaseline = "middle";
+        sgCtx.fillStyle = palette.glowColor;
+      }
+
+      const bChar = Array.from({ length: BUCKETS }, () => [] as number[]);
+      const bX = Array.from({ length: BUCKETS }, () => [] as number[]);
+      const bY = Array.from({ length: BUCKETS }, () => [] as number[]);
+
+      for (let i = 0; i < N; i++) {
+        const cIdx = baseIdx[i];
+        let lum = baseLum[i];
+        if (contrastScale !== 1.0 && lum > 0) {
+          lum = clamp((lum - 128) * contrastScale + 128, 0, 255);
+        }
+        if (cIdx <= 0 || lum < 16) continue;
+        const sx = sOffX + baseX[i] * sScale;
+        const sy = sOffY + baseY[i] * sScale;
+        if (sx < -24 || sx > vw + 24 || sy < -24 || sy > vh + 24) continue;
+
+        const bIdx = clamp(
+          Math.floor(((lum - 16) / 239) * (BUCKETS - 1)),
+          0,
+          BUCKETS - 1,
+        );
+        bChar[bIdx].push(cIdx);
+        bX[bIdx].push(sx);
+        bY[bIdx].push(sy);
+
+        if (sgCtx && glowEnabledRef.current && lum > 205) {
+          sgCtx.fillText(RAMP[cIdx] ?? " ", sx * gsx, sy * gsy);
+        }
+      }
+
+      for (let b = 0; b < BUCKETS; b++) {
+        const cnt = bChar[b].length;
+        if (cnt === 0) continue;
+        sctx.fillStyle = palette.stops[b];
+        for (let j = 0; j < cnt; j++) {
+          sctx.fillText(RAMP[bChar[b][j]] ?? " ", bX[b][j], bY[b][j]);
+        }
+      }
+
+      if (sgCtx && glowEnabledRef.current) {
+        sctx.save();
+        sctx.imageSmoothingEnabled = true;
+        sctx.globalCompositeOperation = "lighter";
+        sctx.globalAlpha = 0.24;
+        sctx.drawImage(snapGlowCanvas, 0, 0, vw, vh);
+        sctx.restore();
+      }
+
+      const rad = Math.max(vw, vh) * 0.72;
+      const vig = sctx.createRadialGradient(
+        vw * 0.5,
+        vh * 0.5,
+        rad * 0.62,
+        vw * 0.5,
+        vh * 0.5,
+        rad,
+      );
+      vig.addColorStop(0, "rgba(0,0,0,0)");
+      vig.addColorStop(1, "rgba(0,0,0,0.42)");
+      sctx.fillStyle = vig;
+      sctx.fillRect(0, 0, vw, vh);
+      return outCanvas;
+    };
 
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
@@ -1534,10 +1658,17 @@ export const LivingAsciiCanvas = forwardRef<
         eyeSystem.update(dt, elapsed, faceBreathX, faceBreathY);
       }
 
-      const wakeDecay = Math.exp(-dt * 7.5);
+      const wakeDecay = Math.exp(-dt * 6.8);
       for (let s = 0; s < 16; s++) {
         strandWakeX[s] *= wakeDecay;
         strandWakeY[s] *= wakeDecay;
+      }
+      // Coherent neighbor silk coupling across adjacent hair strands
+      for (let s = 1; s < 15; s++) {
+        const mixX = (strandWakeX[s - 1] + strandWakeX[s + 1]) * 0.5;
+        const mixY = (strandWakeY[s - 1] + strandWakeY[s + 1]) * 0.5;
+        strandWakeX[s] = strandWakeX[s] * 0.84 + mixX * 0.16;
+        strandWakeY[s] = strandWakeY[s] * 0.84 + mixY * 0.16;
       }
 
       bucketCnt.fill(0);
@@ -1547,9 +1678,10 @@ export const LivingAsciiCanvas = forwardRef<
       const offX = camera.offsetX;
       const offY = camera.offsetY;
       const interactRamp = reduced ? 0 : smoothstep(2.5, 5.2, elapsed);
-      const curRadius = 98;
+      // Tight focal hover radius (48u) prevents wide collapse while feeling responsive & alive
+      const curRadius = 48;
       const curRadiusSq = curRadius * curRadius;
-      const spotRadius = 95;
+      const spotRadius = 56;
       const spotRadiusSq = spotRadius * spotRadius;
       const contrastScale = contrastRef.current;
 
@@ -1564,7 +1696,7 @@ export const LivingAsciiCanvas = forwardRef<
       const cMinY = cursor.py - curRadius;
       const cMaxY = cursor.py + curRadius;
       const holdBreeze = cursor.pressing && cursor.pressDur > 0.14;
-      const swirlMult = holdBreeze ? 0.34 : 0.16;
+      const swirlMult = holdBreeze ? 0.36 : 0.22;
 
       const rCount = ripples.length;
       const rMinX = new Float32Array(rCount);
@@ -1587,9 +1719,11 @@ export const LivingAsciiCanvas = forwardRef<
 
       const subSteps = dt > 0.018 ? 2 : 1;
       const subDt = dt / subSteps;
-      const springK = 22.0;
-      const damping = Math.exp(-subDt * 6.8);
+      const springK = 26.0;
+      const damping = Math.exp(-subDt * 7.2);
       let frameMaxDispPx = 0;
+      let frameFaceDispPx = 0;
+      let frameHairDispPx = 0;
 
       for (let i = 0; i < N; i++) {
         const tSpawn = spawnTime[i];
@@ -1824,16 +1958,17 @@ export const LivingAsciiCanvas = forwardRef<
         let rippleGlint = 0;
 
         if (!reduced && !pausedRef.current && interactRamp > 0.01 && elapsed >= tLock) {
+          // Strict face/eye anti-collapse protection while hair remains fluid & expressive
           const resp =
             reg === R_HAIR
-              ? 1.72
+              ? 1.55
               : reg === R_EYE_L || reg === R_EYE_R
-                ? 0.08
+                ? 0.025
                 : reg === R_BINDI
-                  ? 0.2
+                  ? 0.05
                   : reg === R_FACE
-                    ? 0.4
-                    : 0.92;
+                    ? 0.085
+                    : 0.65;
 
           if (
             curActive &&
@@ -1846,10 +1981,10 @@ export const LivingAsciiCanvas = forwardRef<
             const dy = py - cursor.py;
             const d2 = dx * dx + dy * dy;
 
-            // Soft radial cursor proximity spotlight (+10..19 lum)
+            // Delicate radial proximity luminance shimmer across face/hair without distorting features
             if (d2 < spotRadiusSq && charIdx > 0) {
-              const spotGlow = Math.exp(-d2 / (2 * 38 * 38));
-              lum = clamp(lum + spotGlow * 18 * cursor.presence, 0, 255);
+              const spotGlow = Math.exp(-d2 / (2 * 22 * 22));
+              lum = clamp(lum + spotGlow * 16 * cursor.presence, 0, 255);
               extraGlow += spotGlow * 0.14 * cursor.presence;
             }
 
@@ -1861,22 +1996,22 @@ export const LivingAsciiCanvas = forwardRef<
               const nx = dx / dist;
               const ny = dy / dist;
 
-              const push = (holdBreeze && reg === R_HAIR ? 345 : 290) * env * resp;
+              const push = (holdBreeze && reg === R_HAIR ? 310 : 255) * env * resp;
               forceX += nx * push - ny * push * swirlMult;
               forceY += ny * push + nx * push * swirlMult;
 
               if (reg === R_HAIR && (cursor.speed > 10 || holdBreeze)) {
-                const drag = env * (holdBreeze ? 0.68 : 0.52) * hairWeight[i];
+                const drag = env * (holdBreeze ? 0.64 : 0.48) * hairWeight[i];
                 const dVx = cursor.vx * drag;
                 const dVy = cursor.vy * drag;
                 forceX += dVx;
                 forceY += dVy;
                 const hsIdx = hairStrand[i] & 15;
-                strandWakeX[hsIdx] = clamp(strandWakeX[hsIdx] + dVx * 0.015, -48, 48);
-                strandWakeY[hsIdx] = clamp(strandWakeY[hsIdx] + dVy * 0.015, -36, 36);
+                strandWakeX[hsIdx] = clamp(strandWakeX[hsIdx] + dVx * 0.014, -42, 42);
+                strandWakeY[hsIdx] = clamp(strandWakeY[hsIdx] + dVy * 0.014, -32, 32);
               }
 
-              rippleGlint += env * 24 * resp;
+              rippleGlint += env * (reg === R_FACE ? 20 : 26 * resp);
             }
           }
 
@@ -1930,14 +2065,14 @@ export const LivingAsciiCanvas = forwardRef<
 
           const maxDisp =
             reg === R_HAIR
-              ? 34
+              ? 28
               : reg === R_EYE_L || reg === R_EYE_R
-                ? 2.5
+                ? 0.85
                 : reg === R_BINDI
-                  ? 5.0
+                  ? 1.2
                   : reg === R_FACE
-                    ? 7.5
-                    : 20;
+                    ? 1.75
+                    : 12;
           const dMag = Math.hypot(ox, oy);
           if (dMag > maxDisp) {
             const s = maxDisp / dMag;
@@ -1952,6 +2087,15 @@ export const LivingAsciiCanvas = forwardRef<
 
           const dispPx = dMag * scale;
           if (dispPx > frameMaxDispPx) frameMaxDispPx = dispPx;
+          if (
+            (reg === R_FACE || reg === R_EYE_L || reg === R_EYE_R) &&
+            dispPx > frameFaceDispPx
+          ) {
+            frameFaceDispPx = dispPx;
+          }
+          if (reg === R_HAIR && dispPx > frameHairDispPx) {
+            frameHairDispPx = dispPx;
+          }
 
           if (reg === R_HAIR && dMag > 1.5 && charIdx > 0) {
             lum = clamp(lum + dMag * 1.15 * hairW, 0, 255);
@@ -2004,6 +2148,8 @@ export const LivingAsciiCanvas = forwardRef<
       }
 
       lastMaxDispPx = frameMaxDispPx;
+      lastFaceDispPx = frameFaceDispPx;
+      lastHairDispPx = frameHairDispPx;
 
       // ---- PHASE 1 AMBIENT FALLING DIGITAL PARTICLES ----
       if (!reduced && elapsed < PHASE1_END + 0.35) {
@@ -2096,8 +2242,8 @@ export const LivingAsciiCanvas = forwardRef<
       const activeTheme = themeRef.current;
       const palette = PALETTE_THEMES[activeTheme];
       const fontSize = Math.max(
-        5.5,
-        Math.min(CELL_H * scale * 1.04, CELL_W * scale * 1.62),
+        4.6,
+        Math.min(CELL_H * scale * 1.03, CELL_W * scale * 1.6),
       );
 
       const scaleDrift =
@@ -2262,10 +2408,14 @@ export const LivingAsciiCanvas = forwardRef<
           gazeRX: eyeSystem.gazeRX,
           gazeRY: eyeSystem.gazeRY,
           cursorPresence: cursor.presence,
+          hoverRadius: 48,
           maxDispPx: lastMaxDispPx,
+          faceMaxDispPx: lastFaceDispPx,
+          hairMaxDispPx: lastHairDispPx,
           ripples: ripples.length,
           avgFrameMs: frameTimeEmaMs,
           usingAtlas: usedAtlasLastFrame,
+          exportCleanSnapshot: () => renderCleanSnapshotRef.current?.() ?? null,
           theme: themeRef.current,
           hasEyes,
           screenBbox: {
@@ -2292,6 +2442,8 @@ export const LivingAsciiCanvas = forwardRef<
       clearTimeout(fontTimeout);
       if (rafId) cancelAnimationFrame(rafId);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      renderCleanSnapshotRef.current = null;
+      clearCursorTriggerRef.current = null;
       entranceTriggerRef.current = null;
       manualGustTriggerRef.current = null;
       manualBlinkTriggerRef.current = null;

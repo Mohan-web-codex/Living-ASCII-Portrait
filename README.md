@@ -9,11 +9,11 @@ Transform any portrait photo into a living, interactive monochrome ASCII digital
 ## Stack Overview
 
 - **Frontend (`frontend/`):** Next.js (App Router) + React + TypeScript + Tailwind CSS v4 + Aceternity UI (`FileUpload`, `ImageGenerationLoader`) + 60–120fps HTML5 Canvas Living ASCII engine (`LivingAsciiCanvas.tsx`) featuring:
-  - **Pre-Upload Optimization & Zero-Flash Loader:** Client-side canvas resizing (`<= 1400px`) & transparent-PNG black-matte flattening (`lib/image-optimize.ts`), silent `/api/health` Render warm-up, slow-to-fast progressive loading curve, and a root `z-[9999]` `#000000` curtain with radial `PixelBlockReveal` dissolve.
+  - **Pre-Upload Optimization & Zero-Flash Loader:** Client-side canvas resizing (`<= 1024px`) & transparent-PNG black-matte flattening (`lib/image-optimize.ts`), silent `/api/health` Render warm-up, balanced slow-to-fast progressive loading curve (`~900ms` min showcase), and a root `z-[9999]` `#000000` curtain with a `600ms` radial `PixelBlockReveal` dissolve.
   - **3-Phase Cinematic Framed Timeline:** Top-to-bottom falling-character materialization (`0–5s`) with 135 ambient dust particles, 2-second full-portrait reveal (`5–7s`), and gentle framed close-up zoom (`7–10.4s`) preserving clean `#000000` gallery margins around face, hair, and shoulders.
-  - **Interactive Atlas & Direct Gestures:** Offscreen glyph sprite atlas (`drawImage` fast path), GPU-friendly bilinear bloom, 5-layer kinematics (flowing hair + autonomous wind gusts + stray drifting edge particles, shared-midpoint eye tracking & blinking, breathing sway, single-glyph luminance-dip shimmer, bbox-culled spring repulsion, cursor spotlight, hold magnetic breeze, and double-tap shockwaves).
-  - **Minimal HUD, Controls Popover & Short Links:** Served directly at `/{slug}` (e.g., `/ananya-k7x`) with `308` permanent redirects from legacy `/p/{slug}` links, clickable **M** home mark, Replay button, collapsed Appearance popover (`?t=` palette tint, contrast slider, bloom toggle, PNG snapshot download), and desktop shortcuts (`R`, `Space`, `W`, `B`, `C`, `S`).
-- **Backend (`backend/`):** Python FastAPI (`GZipMiddleware`, lifespan model preload) + `engineVersion: 3` `220×92` / `1024×576` vision pipeline (`MediaPipe` + trimap `GrabCut` person-only segmentation + interior DoG & dark-feature crease clarity + sweet-spot exposure + bottom-row cleanup in `backend/app/ascii_engine.py`), `psycopg` Neon Postgres connection pooling (`backend/app/storage.py`) with automatic SQLite dev fallback, and read-only `?count_view=false` metadata lookups.
+  - **Interactive Atlas & Direct Gestures:** Offscreen glyph sprite atlas (`drawImage` fast path), GPU-friendly bilinear bloom, 5-layer kinematics (flowing hair + autonomous wind gusts + stray drifting edge particles, shared-midpoint eye tracking & blinking, breathing sway, single-glyph luminance-dip shimmer, bbox-culled `48u` tight-radius hover physics with face anti-collapse protection, coherent silk hair strand wake, cursor proximity shimmer, hold magnetic breeze, and double-tap shockwaves).
+  - **Minimal HUD, Controls Popover & Short Links:** Served directly at `/{slug}` (e.g., `/ananya-k7x`) with `308` permanent redirects from legacy `/p/{slug}` links, clickable **M** home mark, Replay button, collapsed Appearance popover (`?t=` palette tint, contrast slider, bloom toggle, clean cursor- and hover-free PNG snapshot export), and desktop shortcuts (`R`, `Space`, `W`, `B`, `C`, `S`).
+- **Backend (`backend/`):** Python FastAPI (`GZipMiddleware`, lifespan model preload) + `engineVersion: 4` vectorized `240×100` / `1024×576` vision pipeline (`MediaPipe` + `<=320px` trimap `GrabCut` person-only segmentation + interior DoG & dark-feature crease clarity + sweet-spot exposure + bottom-row cleanup in `backend/app/ascii_engine.py`), `psycopg` Neon Postgres connection pooling (`backend/app/storage.py`) with automatic SQLite dev fallback, and read-only `?count_view=false` metadata lookups.
 - **Legacy (`legacy/`):** Original static HTML/CSS/Canvas reference prototype (`index.html`, `styles.css`, `portrait-data.js`, `wallpaper.js`, `build_portrait_data.py`).
 
 ## Project Structure
@@ -49,7 +49,7 @@ Living-ASCII-Portrait-main/
 ├── backend/                               # FastAPI + Vision ASCII Conversion Engine
 │   ├── app/
 │   │   ├── main.py                        # /api/health, POST /api/portraits, GET /api/portraits/{slug}
-│   │   ├── ascii_engine.py                # 220x92 7-region MediaPipe/OpenCV/GrabCut ASCII synthesizer
+│   │   ├── ascii_engine.py                # Vectorized 240x100 7-region MediaPipe/OpenCV/GrabCut ASCII synthesizer
 │   │   ├── storage.py                     # Neon Postgres (DATABASE_URL) + SQLite dev fallback
 │   │   └── schemas.py                     # Request/response validation & short unique slug generation
 │   ├── models/                            # Bundled MediaPipe landmarker & segmentation models
