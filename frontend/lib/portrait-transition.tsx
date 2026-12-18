@@ -284,8 +284,8 @@ export function PortraitTransitionProvider({
         if (apiFailed || controller.signal.aborted) return;
 
         const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) * 0.001));
-        lastNow = now;
-        const elapsedMs = now - startedAt;
+        lastNow = Math.max(lastNow, now);
+        const elapsedMs = Math.max(0, now - startedAt);
         const elapsedSec = elapsedMs * 0.001;
 
         if (!apiDone || elapsedMs < minShowcaseMs) {
@@ -296,17 +296,23 @@ export function PortraitTransitionProvider({
           // > 6.2s: continuous smooth momentum creep up toward 96.5%
           let targetPct: number;
           if (elapsedSec <= 1.8) {
-            const t1 = Math.min(1, elapsedSec / 1.8);
+            const t1 = Math.max(0, Math.min(1, elapsedSec / 1.8));
             targetPct = 14 * Math.pow(t1, 1.45);
-            displayPct = Math.max(displayPct, targetPct);
+            if (Number.isFinite(targetPct)) {
+              displayPct = Math.max(displayPct, targetPct);
+            }
           } else if (elapsedSec <= 3.8) {
-            const t2 = Math.min(1, (elapsedSec - 1.8) / 2.0);
+            const t2 = Math.max(0, Math.min(1, (elapsedSec - 1.8) / 2.0));
             targetPct = 14 + 22 * Math.pow(t2, 1.18);
-            displayPct = Math.max(displayPct, targetPct);
+            if (Number.isFinite(targetPct)) {
+              displayPct = Math.max(displayPct, targetPct);
+            }
           } else if (elapsedSec <= 6.2) {
-            const t3 = Math.min(1, (elapsedSec - 3.8) / 2.4);
+            const t3 = Math.max(0, Math.min(1, (elapsedSec - 3.8) / 2.4));
             targetPct = 36 + 30 * Math.pow(t3, 1.05);
-            displayPct = Math.max(displayPct, targetPct);
+            if (Number.isFinite(targetPct)) {
+              displayPct = Math.max(displayPct, targetPct);
+            }
           } else {
             displayPct = Math.max(displayPct, 66);
             displayPct += (96.5 - displayPct) * (1 - Math.exp(-dt * 0.42));

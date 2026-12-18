@@ -65,15 +65,18 @@ def test_health_endpoint(client: TestClient) -> None:
     root_res = client.get("/")
     assert root_res.status_code == 200
     assert root_res.json()["status"] == "ok"
+    assert root_res.json()["engineVersion"] == 3
 
     res = client.get("/api/health")
     assert res.status_code == 200
+    assert res.headers.get("cache-control", "").startswith("no-store")
     body = res.json()
     assert body["status"] == "ok"
     assert body["storage"] == "sqlite"
     assert body["vision"] in ("mediapipe", "opencv")
     assert body["pillow"] is True
     assert body["numpy"] is True
+    assert body["engineVersion"] == 3
 
 
 @pytest.mark.parametrize(
@@ -370,9 +373,12 @@ def test_normal_bright_portrait_histogram_avoids_blowout(client: TestClient) -> 
     indices = [cell[2] for cell in cells]
     top3_frac = sum(1 for idx in indices if idx >= len(RAMP) - 3) / max(1, len(indices))
     distinct_count = len(set(indices))
-    print(f"[histogram] total={len(indices)} top3_frac={top3_frac:.3f} distinct={distinct_count}")
-    assert top3_frac < 0.20, f"Too many blown-out top-3 cells (8/&/$): {top3_frac:.3f}"
-    assert distinct_count >= 12, f"Expected >= 12 distinct ramp indices, got {distinct_count}"
+    print(
+        f"[histogram] total={len(indices)} top3_frac={top3_frac:.3f} distinct={distinct_count} cov={pdata.get('fgCoverage')}"
+    )
+    assert pdata["engineVersion"] == 3
+    assert 0.03 <= top3_frac <= 0.16, f"top3_frac outside sweet spot [0.03, 0.16]: {top3_frac:.3f}"
+    assert distinct_count >= 14, f"Expected >= 14 distinct ramp indices, got {distinct_count}"
 
 
 def test_bottom_row_streak_suppression(client: TestClient) -> None:
@@ -419,3 +425,194 @@ def test_bottom_row_streak_suppression(client: TestClient) -> None:
     assert not any(c < cols * 0.10 or c > cols * 0.90 for c in last_row_cols), (
         f"Bottom corner streak leaked: {last_row_cols}"
     )
+
+
+def test_underexposed_dark_portrait_lifts_midtones(client: TestClient) -> None:
+    """Dark underexposed portraits must lift face midtones cleanly instead of staying nearly blank."""
+    w, h = 360, 420
+    img = Image.new("RGB", (w, h), (8, 8, 10))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([w * 0.24, h * 0.12, w * 0.76, h * 0.66], fill=(32, 32, 35))
+    draw.ellipse([w * 0.32, h * 0.18, w * 0.68, h * 0.58], fill=(64, 62, 60))
+    draw.ellipse([w * 0.36, h * 0.32, w * 0.44, h * 0.36], fill=(92, 92, 96))
+    draw.ellipse([w * 0.38, h * 0.325, w * 0.42, h * 0.355], fill=(12, 12, 15))
+    draw.ellipse([w * 0.56, h * 0.32, w * 0.64, h * 0.36], fill=(92, 92, 96))
+    draw.ellipse([w * 0.58, h * 0.325, w * 0.62, h * 0.355], fill=(12, 12, 15))
+    draw.polygon([(w * 0.22, h), (w * 0.30, h * 0.64), (w * 0.70, h * 0.64), (w * 0.78, h)], fill=(48, 50, 54))
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("dark.png", buf.getvalue(), "image/png")},
+        data={"recipientName": "DarkLift", "occasion": "Gift"},
+    )
+    assert res.status_code == 201, res.text
+    pdata = res.json()["portraitData"]
+    lums = [cell[3] for cell in pdata["cells"]]
+    idxs = [cell[2] for cell in pdata["cells"]]
+    assert len(lums) > 800
+    assert float(np.mean(lums)) >= 65.0
+    assert max(idxs) >= 12
+
+
+def test_transparent_rgba_png_composites_onto_black(client: TestClient) -> None:
+    """RGBA transparent cutouts must composite onto pure #000000 with zero corner garbage."""
+    w, h = 360, 420
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([w * 0.25, h * 0.14, w * 0.75, h * 0.64], fill=(80, 78, 74, 255))
+    draw.ellipse([w * 0.32, h * 0.18, w * 0.68, h * 0.58], fill=(190, 185, 180, 255))
+    draw.polygon([(w * 0.26, h * 0.96), (w * 0.34, h * 0.62), (w * 0.66, h * 0.62), (w * 0.74, h * 0.96)], fill=(150, 154, 160, 255))
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("cutout.png", buf.getvalue(), "image/png")},
+        data={"recipientName": "AlphaCutout", "occasion": "Birthday"},
+    )
+    assert res.status_code == 201, res.text
+    pdata = res.json()["portraitData"]
+    cols, rows = pdata["cols"], pdata["rows"]
+    cells = pdata["cells"]
+    corner_cells = [
+        cell
+        for cell in cells
+        if (cell[0] < cols * 0.12 or cell[0] > cols * 0.88) and cell[1] < rows * 0.15
+    ]
+    assert len(corner_cells) == 0, f"Transparent corners leaked cells: {corner_cells}"
+    assert 0.05 <= pdata["fgCoverage"] <= 0.85
+
+
+@pytest.mark.parametrize(
+    "label,size",
+    [
+        ("tall-9-19", (360, 760)),
+        ("tiny-180", (180, 180)),
+        ("wide-landscape", (900, 320)),
+    ],
+)
+def test_diverse_aspect_ratios_and_resolutions(
+    client: TestClient, label: str, size: tuple[int, int]
+) -> None:
+    """Tall phone screenshots, tiny thumbnails, and wide landscapes must all convert cleanly."""
+    img_bytes = _make_portrait_bytes("PNG", size=size)
+    res = client.post(
+        "/api/portraits",
+        files={"file": (f"{label}.png", img_bytes, "image/png")},
+        data={"recipientName": "AspectCheck", "occasion": "Thank You"},
+    )
+    assert res.status_code == 201, res.text
+    pdata = res.json()["portraitData"]
+    assert pdata["engineVersion"] == 3
+    assert len(pdata["cells"]) > 250
+
+
+def test_no_face_object_fallback_has_zero_phantom_eyes(client: TestClient) -> None:
+    """Non-face subjects (objects/silhouettes) must set hasEyes=False and emit 0 eye cells."""
+    w, h = 320, 320
+    img = Image.new("RGB", (w, h), (10, 10, 14))
+    draw = ImageDraw.Draw(img)
+    # Single abstract shaded sphere — no eyes, no mouth
+    for k in range(28, 0, -1):
+        t = 1.0 - (k / 28.0)
+        tone = int(70 + 145 * t)
+        inset = (1.0 - t) * 0.22
+        draw.ellipse(
+            [w * (0.24 + inset), h * (0.24 + inset), w * (0.76 - inset), h * (0.76 - inset)],
+            fill=(tone, tone, tone),
+        )
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("object.png", buf.getvalue(), "image/png")},
+        data={"recipientName": "ObjectTest", "occasion": "Just For You"},
+    )
+    assert res.status_code == 201, res.text
+    pdata = res.json()["portraitData"]
+    assert pdata["hasEyes"] is False
+    eye_cells = [c for c in pdata["cells"] if c[4] in (R_EYE_L, R_EYE_R)]
+    assert len(eye_cells) == 0, f"Unexpected phantom eye cells on non-face image: {len(eye_cells)}"
+
+
+def test_cluttered_background_removal_and_dark_crease_clarity(client: TestClient) -> None:
+    """Textured outer wall shapes must vanish while dark facial creases preserve sharp contrast."""
+    w, h = 420, 460
+    img = Image.new("RGB", (w, h), (226, 224, 220))
+    draw = ImageDraw.Draw(img)
+    # Cluttered room wall stripes/furniture rects on left and right margins
+    draw.rectangle([12, 30, 58, 220], fill=(110, 95, 80))
+    draw.rectangle([w - 64, 45, w - 14, 260], fill=(95, 115, 130))
+    draw.rectangle([10, h - 120, 68, h - 15], fill=(135, 125, 115))
+
+    # Centered subject with hair, bright skin, sharp dark brow/eye/mouth creases
+    draw.ellipse([w * 0.26, h * 0.12, w * 0.74, h * 0.66], fill=(62, 58, 56))
+    draw.ellipse([w * 0.32, h * 0.18, w * 0.68, h * 0.58], fill=(198, 192, 186))
+    # Dark eyebrows & mouth crease
+    draw.line([(w * 0.35, h * 0.28), (w * 0.45, h * 0.275)], fill=(25, 25, 28), width=4)
+    draw.line([(w * 0.55, h * 0.275), (w * 0.65, h * 0.28)], fill=(25, 25, 28), width=4)
+    draw.ellipse([w * 0.36, h * 0.32, w * 0.45, h * 0.36], fill=(235, 235, 238))
+    draw.ellipse([w * 0.39, h * 0.325, w * 0.42, h * 0.355], fill=(18, 18, 20))
+    draw.ellipse([w * 0.55, h * 0.32, w * 0.64, h * 0.36], fill=(235, 235, 238))
+    draw.ellipse([w * 0.58, h * 0.325, w * 0.61, h * 0.355], fill=(18, 18, 20))
+    draw.line([(w * 0.43, h * 0.50), (w * 0.57, h * 0.50)], fill=(45, 42, 42), width=3)
+    draw.polygon([(w * 0.26, h), (w * 0.33, h * 0.62), (w * 0.67, h * 0.62), (w * 0.74, h)], fill=(130, 134, 142))
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("cluttered.png", buf.getvalue(), "image/png")},
+        data={"recipientName": "ClutterClean", "occasion": "Gift"},
+    )
+    assert res.status_code == 201, res.text
+    pdata = res.json()["portraitData"]
+    cols = pdata["cols"]
+    cells = pdata["cells"]
+
+    # Outer cluttered wall margins (first & last 6% columns) should have 0 leaked cells
+    outer_wall_cells = [c for c in cells if c[0] < int(cols * 0.06) or c[0] > int(cols * 0.94)]
+    assert len(outer_wall_cells) == 0, f"Background clutter leaked into outer wall edges: {len(outer_wall_cells)}"
+
+    # Face cells must show dark creases clearly darker than bright skin peak
+    face_lums = [c[3] for c in cells if c[4] == R_FACE]
+    assert len(face_lums) > 80
+    assert max(face_lums) - min(face_lums) >= 45
+
+
+def test_reupload_same_image_fresh_slugs_and_gzip_transfer(client: TestClient) -> None:
+    """Uploading the exact same image twice must produce distinct v3 records and GZip < 60KB."""
+    img_bytes = _make_portrait_bytes("PNG")
+    r1 = client.post(
+        "/api/portraits",
+        files={"file": ("same.png", img_bytes, "image/png")},
+        data={"recipientName": "Mira", "occasion": "Birthday"},
+    )
+    r2 = client.post(
+        "/api/portraits",
+        files={"file": ("same.png", img_bytes, "image/png")},
+        data={"recipientName": "Mira", "occasion": "Birthday"},
+    )
+    assert r1.status_code == 201 and r2.status_code == 201
+    s1, s2 = r1.json()["slug"], r2.json()["slug"]
+    assert s1 != s2
+    assert r1.json()["portraitData"]["engineVersion"] == 3
+    assert r2.json()["portraitData"]["engineVersion"] == 3
+
+    # Request compressed response over HTTP with ?count_view=false (read-only lookup)
+    gz_res = client.get(
+        f"/api/portraits/{s1}?count_view=false",
+        headers={"Accept-Encoding": "gzip"},
+    )
+    assert gz_res.status_code == 200
+    assert gz_res.headers.get("content-encoding") == "gzip"
+    assert gz_res.headers.get("cache-control", "").startswith("no-store")
+    assert gz_res.json()["viewCount"] == 0
+    # Raw bytes in httpx get decompressed, check Content-Length header on wire < 60 KB
+    wire_bytes = int(gz_res.headers.get("content-length", "0"))
+    print(f"[gzip] slug={s1} wire_bytes={wire_bytes}")
+    assert 100 < wire_bytes < 60_000

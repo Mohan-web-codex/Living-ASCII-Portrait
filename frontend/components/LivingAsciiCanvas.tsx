@@ -759,8 +759,8 @@ export const LivingAsciiCanvas = forwardRef<
           // Desktop: fit active cell bbox inside 82% x 82% for balanced ~9% black frame margin
           this.baseScale = Math.min((vw * 0.82) / subW, (vh * 0.82) / subH);
         } else {
-          // Mobile / portrait: fit inside 88% width x 80% height
-          this.baseScale = Math.min((vw * 0.88) / subW, (vh * 0.8) / subH);
+          // Mobile / portrait: fit inside 78% width x 78% height so zoom keeps clear side margins
+          this.baseScale = Math.min((vw * 0.78) / subW, (vh * 0.78) / subH);
         }
         this.baseOffsetX = vw * 0.5 - subCx * this.baseScale;
         this.baseOffsetY = vh * 0.5 - subCy * this.baseScale;
@@ -783,10 +783,18 @@ export const LivingAsciiCanvas = forwardRef<
         );
         const minZoomMult = isMobile ? 1.18 : 1.24;
         const maxZoomMult = isMobile ? 1.35 : 1.48;
-        const targetScale = Math.max(
+        let targetScale = Math.max(
           this.baseScale * minZoomMult,
           Math.min(this.baseScale * maxZoomMult, closeScale),
         );
+        if (isMobile) {
+          // Guarantee >= 6% side border clearance and clean top/bottom headroom on narrow phones
+          const maxFitMobile = Math.min((vw * 0.88) / subW, (vh * 0.84) / subH);
+          targetScale = Math.max(
+            this.baseScale * 1.08,
+            Math.min(targetScale, maxFitMobile),
+          );
+        }
 
         const postZoom = smoothstep(ZOOM_END, ZOOM_END + 2.5, elapsed);
         const breathZoom =

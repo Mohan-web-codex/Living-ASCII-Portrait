@@ -8,11 +8,12 @@ Transform any portrait photo into a living, interactive monochrome ASCII digital
 
 ## Stack Overview
 
-- **Frontend (`frontend/`):** Next.js (App Router) + React + TypeScript + Tailwind CSS v4 + Aceternity UI (`FileUpload`, `ImageGenerationLoader`) + HTML5 Canvas Living ASCII engine (`LivingAsciiCanvas.tsx`) featuring:
-  - **3-Phase Cinematic Timeline:** Top-to-bottom falling-character materialization (`0–5s`) with 135 ambient dust particles, 2-second full-portrait reveal (`5–7s`), and smooth `smootherstep` face close-up zoom (`7–10.4s`) with continuous micro-breathing.
-  - **5 Living Animation Layers:** Multi-zone flowing hair + 54 stray drifting edge particles, almond-aperture blinking & cursor/touch/gyroscope gaze-tracking eyes, phase-lagged breathing, character-level highlight shimmer, and elastic spring-damper repulsion with concentric ripple rings.
-  - **Short Crisp Links:** Served directly at `/{slug}` (e.g., `/ananya-k7x`) with `308` permanent redirects from legacy `/p/{slug}` links.
-- **Backend (`backend/`):** Python FastAPI + dynamic `220×92` / `1024×576` 10-field vision pipeline (`MediaPipe` + `OpenCV` + `GrabCut` + `Pillow` + `NumPy` in `backend/app/ascii_engine.py`), Pydantic validation, and Neon Postgres persistence with automatic local SQLite fallback (`backend/data/portraits.db`).
+- **Frontend (`frontend/`):** Next.js (App Router) + React + TypeScript + Tailwind CSS v4 + Aceternity UI (`FileUpload`, `ImageGenerationLoader`) + 60–120fps HTML5 Canvas Living ASCII engine (`LivingAsciiCanvas.tsx`) featuring:
+  - **Pre-Upload Optimization & Zero-Flash Loader:** Client-side canvas resizing (`<= 1400px`) & transparent-PNG black-matte flattening (`lib/image-optimize.ts`), silent `/api/health` Render warm-up, slow-to-fast progressive loading curve, and a root `z-[9999]` `#000000` curtain with radial `PixelBlockReveal` dissolve.
+  - **3-Phase Cinematic Framed Timeline:** Top-to-bottom falling-character materialization (`0–5s`) with 135 ambient dust particles, 2-second full-portrait reveal (`5–7s`), and gentle framed close-up zoom (`7–10.4s`) preserving clean `#000000` gallery margins around face, hair, and shoulders.
+  - **Interactive Atlas & Direct Gestures:** Offscreen glyph sprite atlas (`drawImage` fast path), GPU-friendly bilinear bloom, 5-layer kinematics (flowing hair + autonomous wind gusts + stray drifting edge particles, shared-midpoint eye tracking & blinking, breathing sway, single-glyph luminance-dip shimmer, bbox-culled spring repulsion, cursor spotlight, hold magnetic breeze, and double-tap shockwaves).
+  - **Minimal HUD, Controls Popover & Short Links:** Served directly at `/{slug}` (e.g., `/ananya-k7x`) with `308` permanent redirects from legacy `/p/{slug}` links, clickable **M** home mark, Replay button, collapsed Appearance popover (`?t=` palette tint, contrast slider, bloom toggle, PNG snapshot download), and desktop shortcuts (`R`, `Space`, `W`, `B`, `C`, `S`).
+- **Backend (`backend/`):** Python FastAPI (`GZipMiddleware`, lifespan model preload) + `engineVersion: 3` `220×92` / `1024×576` vision pipeline (`MediaPipe` + trimap `GrabCut` person-only segmentation + interior DoG & dark-feature crease clarity + sweet-spot exposure + bottom-row cleanup in `backend/app/ascii_engine.py`), `psycopg` Neon Postgres connection pooling (`backend/app/storage.py`) with automatic SQLite dev fallback, and read-only `?count_view=false` metadata lookups.
 - **Legacy (`legacy/`):** Original static HTML/CSS/Canvas reference prototype (`index.html`, `styles.css`, `portrait-data.js`, `wallpaper.js`, `build_portrait_data.py`).
 
 ## Project Structure
@@ -34,13 +35,16 @@ Living-ASCII-Portrait-main/
 │   ├── components/
 │   │   ├── AsciiConversionLoader.tsx      # Unified M header + ImageGenerationLoader + 3D ASCII Torus + Pixel Block Wipe
 │   │   ├── AsciiTorusCanvas.tsx           # 3D rotating monochrome ASCII torus
-│   │   ├── LivingAsciiCanvas.tsx          # Exact 5-layer HTML5 Canvas Living ASCII engine
+│   │   ├── LivingAsciiCanvas.tsx          # 60-120fps Sprite Atlas Living ASCII engine
 │   │   ├── Navbar.tsx                     # Geometric M brand mark + developer links
-│   │   ├── PixelBlockReveal.tsx           # Randomized black square-tile transition wipe
-│   │   ├── PortraitViewer.tsx             # Full-bleed viewer + top-left M watermark + top-right copy pill
-│   │   ├── UploadStudio.tsx               # Compact dropzone + live short-link preview + event selector
+│   │   ├── PixelBlockReveal.tsx           # Radial multi-wave black tile dissolve
+│   │   ├── PortraitViewer.tsx             # Framed viewer + Replay + collapsed Appearance HUD + copy pill
+│   │   ├── UploadStudio.tsx               # Compact dropzone + live short-link preview + retry handling
 │   │   └── ui/                            # Aceternity UI components
 │   ├── lib/
+│   │   ├── image-optimize.ts              # Client-side resize & transparent PNG black-matte optimizer
+│   │   ├── portrait-form.ts               # Form & slug helpers
+│   │   └── portrait-transition.tsx        # Root zero-flash state-machine transition curtain
 │   └── types/
 ├── backend/                               # FastAPI + Vision ASCII Conversion Engine
 │   ├── app/
