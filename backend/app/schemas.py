@@ -105,7 +105,7 @@ class HealthResponse(BaseModel):
     vision: str
     pillow: bool
     numpy: bool
-    engineVersion: int = 3
+    engineVersion: int = 4
 
 
 class PortraitResponse(BaseModel):

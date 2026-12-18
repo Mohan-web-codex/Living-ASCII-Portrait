@@ -23,10 +23,10 @@ except ImportError:  # pragma: no cover
     BaseOptions = None
     mp_vision = None
 
-# Exact 19-character density ramp & 220x92 / 1024x576 canvas matching build_portrait_data.py & wallpaper.js
+# Exact 19-character density ramp & 240x100 / 1024x576 canvas for crisp high-definition ASCII clarity
 RAMP = " .,:;-~=+*!?#%@08&$"
-COLS = 220
-ROWS = 92
+COLS = 240
+ROWS = 100
 CANVAS_W = 1024
 CANVAS_H = 576
 CELL_W = CANVAS_W / COLS
@@ -501,10 +501,10 @@ def _run_mediapipe(rgb: np.ndarray, gray: np.ndarray) -> Dict[str, Any]:
 
     mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
 
-    # Run segmentation at ~512px max dimension for fast CPU inference & low Render RAM
+    # Run segmentation at ~384px max dimension (matches 256x256 segmenter fast without wasted resize)
     seg_max = max(h, w)
-    if seg_max > 512:
-        seg_scale = 512.0 / seg_max
+    if seg_max > 384:
+        seg_scale = 384.0 / seg_max
         seg_w = max(64, int(round(w * seg_scale)))
         seg_h = max(64, int(round(h * seg_scale)))
         seg_rgb = cv2.resize(rgb, (seg_w, seg_h), interpolation=cv2.INTER_AREA)
@@ -907,11 +907,11 @@ def _refine_trimap_grabcut(
     mp_person: np.ndarray,
     excl_mask: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """Refine person boundary using trimap-seeded GrabCut at <=448px so walls/chairs vanish around hair & shoulders."""
+    """Refine person boundary using trimap-seeded GrabCut at <=320px so walls/chairs vanish quickly around hair & shoulders."""
     h, w = mp_person.shape
     max_dim = max(h, w)
-    if max_dim > 448:
-        scale = 448.0 / max_dim
+    if max_dim > 320:
+        scale = 320.0 / max_dim
         gw, gh = max(64, int(round(w * scale))), max(64, int(round(h * scale)))
         rgb_s = cv2.resize(rgb, (gw, gh), interpolation=cv2.INTER_AREA)
         mp_s = cv2.resize(mp_person, (gw, gh), interpolation=cv2.INTER_LINEAR)
@@ -945,7 +945,7 @@ def _refine_trimap_grabcut(
     try:
         bgd_model = np.zeros((1, 65), np.float64)
         fgd_model = np.zeros((1, 65), np.float64)
-        cv2.grabCut(rgb_s, gc_mask, None, bgd_model, fgd_model, 3, cv2.GC_INIT_WITH_MASK)
+        cv2.grabCut(rgb_s, gc_mask, None, bgd_model, fgd_model, 2, cv2.GC_INIT_WITH_MASK)
         gc_bin = np.where((gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD), 1.0, 0.0).astype(np.float32)
         mean_fg = float(gc_bin.mean())
         if not (0.03 < mean_fg < 0.94):
@@ -1025,7 +1025,7 @@ def _compute_foreground_mask(
         fg = cv2.GaussianBlur(fg, (0, 0), max(1.8, w * 0.006), borderType=cv2.BORDER_CONSTANT)
         return np.clip(fg, 0.0, 1.0), False
 
-    # 2. Secondary: GrabCut seeded from detected face + torso/hair box (conservative outer 6% BGD priors)
+    # 2. Secondary: GrabCut seeded from detected face + torso/hair box at <=320px for fast response
     if has_face and face_box is not None:
         try:
             fx, fy, fw, fh = face_box["x"], face_box["y"], face_box["w"], face_box["h"]
@@ -1053,12 +1053,27 @@ def _compute_foreground_mask(
             if tx1 > tx0 and ty1 > ty0:
                 gc_mask[ty0:ty1, tx0:tx1] = cv2.GC_FGD
 
+            max_dim = max(h, w)
+            if max_dim > 320:
+                g_scale = 320.0 / max_dim
+                gw, gh = max(64, int(round(w * g_scale))), max(64, int(round(h * g_scale)))
+                rgb_gc = cv2.resize(rgb, (gw, gh), interpolation=cv2.INTER_AREA)
+                gc_s = cv2.resize(gc_mask, (gw, gh), interpolation=cv2.INTER_NEAREST)
+            else:
+                rgb_gc = rgb
+                gc_s = gc_mask
+
             bgd_model = np.zeros((1, 65), np.float64)
             fgd_model = np.zeros((1, 65), np.float64)
-            cv2.grabCut(rgb, gc_mask, None, bgd_model, fgd_model, 3, cv2.GC_INIT_WITH_MASK)
-            gc_fg = np.where(
-                (gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD), 1.0, 0.0
+            cv2.grabCut(rgb_gc, gc_s, None, bgd_model, fgd_model, 2, cv2.GC_INIT_WITH_MASK)
+            gc_fg_s = np.where(
+                (gc_s == cv2.GC_FGD) | (gc_s == cv2.GC_PR_FGD), 1.0, 0.0
             ).astype(np.float32)
+            gc_fg = (
+                cv2.resize(gc_fg_s, (w, h), interpolation=cv2.INTER_LINEAR)
+                if rgb_gc is not rgb
+                else gc_fg_s
+            )
             fg_frac = float(gc_fg.mean())
             if 0.04 < fg_frac < 0.92:
                 if excl_mask is not None and np.any(excl_mask > 0):
@@ -1134,11 +1149,11 @@ def _preprocess_foreground_clahe(
     smooth_base = 0.65 * gray_f + 0.35 * bilat_f
     smooth_u8 = np.clip(smooth_base, 0, 255).astype(np.uint8)
 
-    # Blend 30% gentle CLAHE + 70% original perceptual luminance so midtones never blow out
-    clahe = cv2.createCLAHE(clipLimit=1.2, tileGridSize=(8, 8))
+    # Blend 36% crisp CLAHE + 64% original perceptual luminance so facial planes & features pop cleanly
+    clahe = cv2.createCLAHE(clipLimit=1.45, tileGridSize=(8, 8))
     clahe_f = clahe.apply(smooth_u8).astype(np.float32)
     fg_var = float(np.std(gray_f[fg_mask > 0.35])) if np.any(fg_mask > 0.35) else float(np.std(gray_f))
-    clahe_strength = 0.30 if fg_var > 10.0 else 0.14
+    clahe_strength = 0.36 if fg_var > 10.0 else 0.16
     lum_base = smooth_base * (1.0 - clahe_strength * fg_mask) + clahe_f * (clahe_strength * fg_mask)
 
     # Lift only severely dark / backlit faces gently without blowing out highlights
@@ -1158,15 +1173,15 @@ def _preprocess_foreground_clahe(
     fg_interior = cv2.erode((fg_mask > 0.55).astype(np.float32), erode_k, borderType=cv2.BORDER_CONSTANT, borderValue=0)
     fg_interior = cv2.GaussianBlur(fg_interior, (0, 0), max(1.4, w * 0.0038), borderType=cv2.BORDER_CONSTANT)
 
-    detail_w = np.full((h, w), 0.30, dtype=np.float32)
+    detail_w = np.full((h, w), 0.34, dtype=np.float32)
     fbox = face_info["face_box"]
     fx, fy, fw, fh = fbox["x"], fbox["y"], fbox["w"], fbox["h"]
-    # Hair halo strands: 0.65 weight outside immediate face box
+    # Hair halo strands: 0.68 weight outside immediate face box
     hx0 = max(0, int(round(fx - fw * 0.75)))
     hx1 = min(w, int(round(fx + fw * 1.75)))
     hy0 = max(0, int(round(fy - fh * 0.50)))
     hy1 = min(h, int(round(fy + fh * 1.45)))
-    detail_w[hy0:hy1, hx0:hx1] = 0.65
+    detail_w[hy0:hy1, hx0:hx1] = 0.68
     # Core facial landmarks (brows, eyes, nose, lips, glasses rims): 1.00 weight
     lx0 = max(0, int(round(fx + fw * 0.14)))
     lx1 = min(w, int(round(fx + fw * 0.86)))
@@ -1177,10 +1192,10 @@ def _preprocess_foreground_clahe(
     detail_w = cv2.GaussianBlur(detail_w, (0, 0), max(2.5, w * 0.008), borderType=cv2.BORDER_CONSTANT)
     detail_w *= fg_interior
 
-    blur_fine = cv2.GaussianBlur(lum_base, (0, 0), max(0.85, w * 0.0022), borderType=cv2.BORDER_CONSTANT)
-    blur_mid = cv2.GaussianBlur(lum_base, (0, 0), max(1.9, w * 0.0052), borderType=cv2.BORDER_CONSTANT)
+    blur_fine = cv2.GaussianBlur(lum_base, (0, 0), max(0.80, w * 0.0020), borderType=cv2.BORDER_CONSTANT)
+    blur_mid = cv2.GaussianBlur(lum_base, (0, 0), max(1.85, w * 0.0050), borderType=cv2.BORDER_CONSTANT)
     dog = blur_fine - blur_mid
-    lum_detail = np.clip(lum_base + dog * (0.58 * detail_w), 0.0, 255.0)
+    lum_detail = np.clip(lum_base + dog * (0.70 * detail_w), 0.0, 255.0)
 
     # Sweet-spot adaptive exposure normalization (p4..p97/p99, adaptive gamma 0.92..1.18, highlight knee >0.82)
     fg_sample = fg_mask > 0.58
@@ -1425,7 +1440,7 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
     raw_arr[-1, :] = 0.0
     raw_arr[:, 0] = 0.0
     raw_arr[:, -1] = 0.0
-    sm_arr = cv2.GaussianBlur(raw_arr, (0, 0), 1.7, borderType=cv2.BORDER_CONSTANT)
+    sm_arr = cv2.GaussianBlur(raw_arr, (0, 0), 1.65, borderType=cv2.BORDER_CONSTANT)
     sm_arr[0, :] = 0.0
     sm_arr[-1, :] = 0.0
     sm_arr[:, 0] = 0.0
@@ -1444,143 +1459,170 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
     has_eyes = bool(face_info.get("has_eyes", True))
     chin_y = fy + 0.96 * fh
 
-    # Subject bounds on 220x92 grid
+    # Vectorized cell sampling onto (ROWS, COLS) = (100, 240) for <15ms grid synthesis
+    raw_sub = cv2.resize(raw_arr, (COLS * 4, ROWS * 5), interpolation=cv2.INTER_AREA)
+    blk = raw_sub.reshape(ROWS, 5, COLS, 4).transpose(0, 2, 1, 3).reshape(ROWS, COLS, 20)
+    val_raw_g = blk.mean(axis=2)
+    val_p90_g = np.partition(blk, 17, axis=2)[:, :, 17]
+    val_p20_g = np.partition(blk, 4, axis=2)[:, :, 4]
+    val_sm_g = cv2.resize(sm_arr, (COLS, ROWS), interpolation=cv2.INTER_AREA)
+    raw_v_g = 0.48 * val_sm_g + 0.37 * val_raw_g + 0.15 * val_p90_g
+
     fg_grid = cv2.resize(fg_arr, (COLS, ROWS), interpolation=cv2.INTER_AREA)
-    active_fg = fg_grid > 0.22
-    if np.any(active_fg):
-        a_rows, a_cols = np.where(active_fg)
-        sub_min_c, sub_max_c = int(a_cols.min()), int(a_cols.max())
-        sub_min_r, sub_max_r = int(a_rows.min()), int(a_rows.max())
+    hair_grid = (
+        cv2.resize(hair_arr, (COLS, ROWS), interpolation=cv2.INTER_AREA)
+        if hair_arr is not None
+        else None
+    )
+    clothes_grid = (
+        cv2.resize(clothes_arr, (COLS, ROWS), interpolation=cv2.INTER_AREA)
+        if clothes_arr is not None
+        else None
+    )
+    grad_grid = cv2.resize(grad_arr, (COLS, ROWS), interpolation=cv2.INTER_AREA)
+
+    cx_2d = ((np.arange(COLS, dtype=np.float32) + 0.5) * CELL_W)[None, :]
+    cy_2d = ((np.arange(ROWS, dtype=np.float32) + 0.5) * CELL_H)[:, None]
+    cx_full = np.broadcast_to(cx_2d, (ROWS, COLS))
+    cy_full = np.broadcast_to(cy_2d, (ROWS, COLS))
+
+    # Vectorized 18-edge FACE_POLY point-in-polygon + distance transform
+    poly_arr = np.asarray(face_poly, dtype=np.float32)
+    px1 = poly_arr[:, 0][None, None, :]
+    py1 = poly_arr[:, 1][None, None, :]
+    px2 = np.roll(poly_arr[:, 0], -1)[None, None, :]
+    py2 = np.roll(poly_arr[:, 1], -1)[None, None, :]
+    ray_cond = (py1 > cy_full[:, :, None]) != (py2 > cy_full[:, :, None])
+    x_intersect = (px2 - px1) * (cy_full[:, :, None] - py1) / (py2 - py1 + 1e-9) + px1
+    in_face = (np.sum(ray_cond & (cx_full[:, :, None] < x_intersect), axis=2) & 1) == 1
+
+    edx = px2 - px1
+    edy = py2 - py1
+    el2 = np.maximum(1e-9, edx * edx + edy * edy)
+    t_edge = np.clip(
+        ((cx_full[:, :, None] - px1) * edx + (cy_full[:, :, None] - py1) * edy) / el2,
+        0.0,
+        1.0,
+    )
+    d_face_2d = np.hypot(
+        cx_full[:, :, None] - (px1 + t_edge * edx),
+        cy_full[:, :, None] - (py1 + t_edge * edy),
+    ).min(axis=2)
+
+    def _eye_grid_coords(eye: Dict[str, float]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        dx_e = cx_full - eye["cx"]
+        dy_e = cy_full - eye["cy"]
+        ct, st = math.cos(eye["tilt"]), math.sin(eye["tilt"])
+        u_e = (dx_e * ct + dy_e * st) / max(eye["rx"], 1e-6)
+        v_e = (-dx_e * st + dy_e * ct) / max(eye["ry"], 1e-6)
+        max_v = np.power(np.clip(1.0 - u_e * u_e, 0.0, 1.0), 0.70)
+        inside = (np.abs(u_e) < 1.0) & (np.abs(v_e) <= max_v)
+        u_i = np.clip(np.rint(u_e * 100.0), -100, 100).astype(np.int32)
+        v_i = np.clip(np.rint((v_e / (max_v + 1e-6)) * 100.0), -100, 100).astype(np.int32)
+        return inside, u_i, v_i
+
+    el_mask, el_u, el_v = _eye_grid_coords(eye_l)
+    er_mask, er_u, er_v = _eye_grid_coords(eye_r)
+
+    reg_2d = np.zeros((ROWS, COLS), dtype=np.int32)
+    u_int_2d = np.zeros((ROWS, COLS), dtype=np.int32)
+    v_int_2d = np.zeros((ROWS, COLS), dtype=np.int32)
+
+    if has_eyes:
+        reg_2d = np.where(el_mask, R_EYE_L, reg_2d)
+        u_int_2d = np.where(el_mask, el_u, u_int_2d)
+        v_int_2d = np.where(el_mask, el_v, v_int_2d)
+        er_only = er_mask & (reg_2d == 0)
+        reg_2d = np.where(er_only, R_EYE_R, reg_2d)
+        u_int_2d = np.where(er_only, er_u, u_int_2d)
+        v_int_2d = np.where(er_only, er_v, v_int_2d)
+
+    face_only = in_face & (reg_2d == 0)
+    reg_2d = np.where(face_only, R_FACE, reg_2d)
+
+    below_chin = (cy_full > chin_y) & (reg_2d == 0)
+    if hair_grid is not None and clothes_grid is not None:
+        is_hair_cascade = (hair_grid > 0.36) & (clothes_grid < 0.40)
     else:
-        sub_min_c, sub_max_c, sub_min_r, sub_max_r = 0, COLS - 1, 0, ROWS - 1
+        is_hair_cascade = (np.abs(cx_full - face_cx) > fw * 0.92) & (cy_full < fy + 1.55 * fh)
+    reg_2d = np.where(below_chin & is_hair_cascade & (fg_grid > 0.18), R_HAIR, reg_2d)
+    reg_2d = np.where(below_chin & (reg_2d == 0), R_BODY, reg_2d)
 
-    cells: List[List[int]] = []
-    ramp_len = len(RAMP)
+    rem_mask = reg_2d == 0
+    if hair_grid is not None:
+        upper_hair = rem_mask & ((fg_grid > 0.14) | (hair_grid > 0.22))
+    else:
+        upper_hair = rem_mask & (fg_grid > 0.14)
+    reg_2d = np.where(upper_hair, R_HAIR, reg_2d)
+
+    # Dark-feature crease preservation (brows, lashes, nostrils, lip parting, glasses)
+    face_or_eye = (reg_2d == R_FACE) | (reg_2d == R_EYE_L) | (reg_2d == R_EYE_R)
+    crease_cond = face_or_eye & (fg_grid > 0.72) & (grad_grid > 18.0) & (val_p20_g < val_sm_g - 8.0)
+    crease_w = np.where(
+        crease_cond,
+        np.clip((grad_grid - 18.0) / 62.0, 0.0, 1.0) * 0.42,
+        0.0,
+    )
+    raw_v_g = raw_v_g * (1.0 - crease_w) + val_p20_g * crease_w
+
+    is_hair_reg = reg_2d == R_HAIR
+    is_eye_reg = (reg_2d == R_EYE_L) | (reg_2d == R_EYE_R)
+
+    v_2d = np.where(
+        is_hair_reg,
+        np.where(raw_v_g >= 8.0, np.minimum(255.0, raw_v_g * 1.04), 0.0),
+        np.clip(raw_v_g, 0.0, 255.0),
+    )
+    thresh_2d = np.where(is_hair_reg, 9.5, np.where(is_eye_reg, -1.0, 10.5))
+    occ = (reg_2d > 0) & (v_2d >= thresh_2d)
+
+    # Hair flow weights, 5-zone classification, curved S-wave strand IDs & outer edge flags
     crown_top_y = max(10.0, fy - 0.35 * fh)
+    hair_active = occ & is_hair_reg
+    w_dist = np.minimum(1.0, d_face_2d / 85.0)
+    w_vert = np.clip((cy_full - crown_top_y) / 240.0, 0.0, 1.0)
+    hw_f = np.clip(0.25 * w_dist + 0.75 * np.power(w_dist, 0.65) * (0.38 + 0.62 * w_vert), 0.08, 1.0)
+    hw_f = np.where(cy_full > fy + 0.92 * fh, np.minimum(1.0, hw_f * 1.18), hw_f)
+    hw_int_2d = np.where(hair_active, np.rint(hw_f * 100.0).astype(np.int32), 0)
 
-    for r in range(ROWS):
-        y0, y1 = int(r * CELL_H), max(int(r * CELL_H) + 1, int((r + 1) * CELL_H))
-        cy = (r + 0.5) * CELL_H
-        for c in range(COLS):
-            x0, x1 = int(c * CELL_W), max(int(c * CELL_W) + 1, int((c + 1) * CELL_W))
-            cx = (c + 0.5) * CELL_W
+    is_top_crown = (cy_full < fy + 0.08 * fh) & (np.abs(cx_full - face_cx) < fw * 1.15)
+    is_left_side = cx_full <= face_cx
+    hz_2d = np.where(
+        is_top_crown,
+        0,
+        np.where(
+            is_left_side,
+            np.where((cy_full > chin_y) & (cx_full >= face_cx - fw * 0.78), 3, 1),
+            np.where(cy_full > fy + 0.84 * fh, 4, 2),
+        ),
+    )
 
-            patch_raw = raw_arr[y0:y1, x0:x1]
-            patch_sm = sm_arr[y0:y1, x0:x1]
-            val_sm = float(patch_sm.mean())
-            val_raw = float(patch_raw.mean())
-            val_p90 = float(np.percentile(patch_raw, 90))
-            raw_v = 0.50 * val_sm + 0.35 * val_raw + 0.15 * val_p90
+    hs_top = (np.abs(cx_full - (face_cx - fw * 1.15)) / 32.0).astype(np.int32) % 8
+    hs_left = (np.abs(cx_full + np.sin(cy_full * 0.014) * 28.0) / 34.0).astype(np.int32) % 10
+    hs_right = 10 + (np.abs(cx_full - face_cx + np.sin(cy_full * 0.016 + 1.2) * 20.0) / 28.0).astype(np.int32) % 6
+    hs_2d = np.where(hair_active, np.where(is_top_crown, hs_top, np.where(is_left_side, hs_left, hs_right)), 0)
 
-            fg_val = float(fg_arr[y0:y1, x0:x1].mean())
-            hair_val = float(hair_arr[y0:y1, x0:x1].mean()) if hair_arr is not None else 0.0
-            clothes_val = float(clothes_arr[y0:y1, x0:x1].mean()) if clothes_arr is not None else 0.0
+    col_idx_1d = np.arange(COLS, dtype=np.int32)
+    outer_cols = np.where(cx_full < face_cx, np.maximum(0, col_idx_1d[None, :] - 2), np.minimum(COLS - 1, col_idx_1d[None, :] + 2))
+    outer_sm = val_sm_g[np.arange(ROWS, dtype=np.int32)[:, None], outer_cols]
+    is_hair_edge = hair_active & (outer_sm < 8.0) & (cy_full > crown_top_y + 12.0)
+    u_int_2d = np.where(hair_active, is_hair_edge.astype(np.int32), u_int_2d)
+    hz_2d = np.where(hair_active, hz_2d, 0)
 
-            el = _eye_local_coords(
-                cx, cy, eye_l["cx"], eye_l["cy"], eye_l["rx"], eye_l["ry"], eye_l["tilt"]
-            )
-            er = _eye_local_coords(
-                cx, cy, eye_r["cx"], eye_r["cy"], eye_r["rx"], eye_r["ry"], eye_r["tilt"]
-            )
-
-            region = R_HAIR
-            u_int = 0
-            v_int = 0
-
-            if has_eyes and el is not None:
-                region = R_EYE_L
-                u_int = int(_clamp(round(el[0] * 100), -100, 100))
-                v_int = int(_clamp(round(el[1] * 100), -100, 100))
-            elif has_eyes and er is not None:
-                region = R_EYE_R
-                u_int = int(_clamp(round(er[0] * 100), -100, 100))
-                v_int = int(_clamp(round(er[1] * 100), -100, 100))
-            elif _point_in_poly(cx, cy, face_poly):
-                region = R_FACE
-            elif cy > chin_y:
-                # Below jawline: body/shoulders unless clearly hair cascade on sides
-                is_hair_cascade = (
-                    hair_arr is not None and hair_val > 0.36 and clothes_val < 0.40
-                ) or (
-                    hair_arr is None and abs(cx - face_cx) > fw * 0.92 and cy < fy + 1.55 * fh
-                )
-                region = R_HAIR if (is_hair_cascade and fg_val > 0.18) else R_BODY
-            elif fg_val > 0.14 or hair_val > 0.22:
-                region = R_HAIR
-            else:
-                continue
-
-            # Dark-feature crease preservation (brows, lashes, nostrils, lip parting, glasses)
-            if region in (R_FACE, R_EYE_L, R_EYE_R) and fg_val > 0.72:
-                val_p20 = float(np.percentile(patch_raw, 20))
-                cell_grad = float(grad_arr[y0:y1, x0:x1].mean())
-                if cell_grad > 22.0 and val_p20 < val_sm - 9.0:
-                    crease_w = _clamp((cell_grad - 22.0) / 68.0, 0.0, 1.0) * 0.34
-                    raw_v = raw_v * (1.0 - crease_w) + val_p20 * crease_w
-
-            # Adaptive exposure-normalized region shaping (no fixed gain blowout)
-            if region == R_HAIR:
-                v = min(255.0, raw_v * 1.04) if raw_v >= 8.0 else 0.0
-                threshold = 9.5
-            elif region in (R_EYE_L, R_EYE_R):
-                v = _clamp(raw_v, 0.0, 255.0)
-                threshold = -1.0  # Keep ALL cells inside eye sockets (including dark pupils)
-            else:
-                v = _clamp(raw_v, 0.0, 255.0)
-                threshold = 10.5
-
-            if v < threshold:
-                continue
-
-            hw = 0.0
-            hs = 0
-            hz = 0
-            if region == R_HAIR:
-                d_face = _dist_to_poly_edges(cx, cy, face_poly)
-                w_dist = min(1.0, d_face / 85.0)
-                w_vert = min(1.0, max(0.0, (cy - crown_top_y) / 240.0))
-                hw = max(0.08, min(1.0, 0.25 * w_dist + 0.75 * (w_dist ** 0.65) * (0.38 + 0.62 * w_vert)))
-                if cy > fy + 0.92 * fh:
-                    hw = min(1.0, hw * 1.18)
-
-                if cy < fy + 0.08 * fh and abs(cx - face_cx) < fw * 1.15:
-                    hz = 0
-                    hs = int(abs(cx - (face_cx - fw * 1.15)) / 32.0) % 8
-                elif cx <= face_cx:
-                    if cy > chin_y and cx >= face_cx - fw * 0.78:
-                        hz = 3
-                    else:
-                        hz = 1
-                    wave_shift = math.sin(cy * 0.014) * 28.0
-                    hs = int(abs(cx + wave_shift) / 34.0) % 10
-                else:
-                    if cy > fy + 0.84 * fh:
-                        hz = 4
-                    else:
-                        hz = 2
-                    wave_shift = math.sin(cy * 0.016 + 1.2) * 20.0
-                    hs = (10 + int(abs(cx - face_cx + wave_shift) / 28.0)) % 16
-
-                outer_c = max(0, c - 2) if cx < face_cx else min(COLS - 1, c + 2)
-                ox0, ox1 = int(outer_c * CELL_W), max(int(outer_c * CELL_W) + 1, int((outer_c + 1) * CELL_W))
-                is_edge = 1 if float(sm_arr[y0:y1, ox0:ox1].mean()) < 8.0 and cy > crown_top_y + 12.0 else 0
-                u_int = is_edge
-
-            idx = (
-                0
-                if v < 10.0
-                else min(ramp_len - 1, max(1, int(round((v / 255.0) * (ramp_len - 1)))))
-            )
-            lum = 0 if v < 10.0 else int(_clamp(round(46.0 + v * 0.82), 46, 255))
-            cells.append([c, r, idx, lum, region, int(round(hw * 100)), hs, hz, u_int, v_int])
+    ramp_len = len(RAMP)
+    idx_2d = np.where(
+        v_2d < 10.0,
+        0,
+        np.clip(np.rint((v_2d / 255.0) * (ramp_len - 1)).astype(np.int32), 1, ramp_len - 1),
+    )
+    lum_2d = np.where(
+        v_2d < 10.0,
+        0,
+        np.clip(np.rint(46.0 + v_2d * 0.82).astype(np.int32), 46, 255),
+    )
 
     # Strip bottom-row isolated horizontal streaks & anomalous border extensions on ROWS-3..ROWS-1
-    if cells:
-        occ = np.zeros((ROWS, COLS), dtype=bool)
-        for cell in cells:
-            occ[cell[1], cell[0]] = True
-
-        # Torso column envelope from reference rows directly above bottom strip
+    if np.any(occ):
         ref_r0 = max(0, ROWS - 14)
         ref_r1 = max(ref_r0 + 1, ROWS - 3)
         ref_cols = np.where(occ[ref_r0:ref_r1, :])[1]
@@ -1588,28 +1630,41 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
         env_min_c = int(ref_cols.min()) - 3 if has_env else 0
         env_max_c = int(ref_cols.max()) + 3 if has_env else COLS - 1
 
-        # Filter top-down across bottom 3 rows so unsupported horizontal streaks drop cleanly
         for check_r in range(max(2, ROWS - 3), ROWS):
-            for c_idx in range(COLS):
-                if not occ[check_r, c_idx]:
-                    continue
-                if has_env and (c_idx < env_min_c or c_idx > env_max_c):
-                    occ[check_r, c_idx] = False
-                    continue
-                c_lo = max(0, c_idx - 1)
-                c_hi = min(COLS, c_idx + 2)
-                supported_r1 = bool(np.any(occ[check_r - 1, c_lo:c_hi]))
-                supported_r2 = bool(np.any(occ[check_r - 2, c_lo:c_hi]))
-                if not (supported_r1 or supported_r2):
-                    occ[check_r, c_idx] = False
+            row_occ = occ[check_r, :]
+            if not np.any(row_occ):
+                continue
+            if has_env:
+                row_occ[: max(0, env_min_c)] = False
+                row_occ[min(COLS, env_max_c + 1) :] = False
+            prev_sup = occ[check_r - 1, :] | occ[check_r - 2, :]
+            sup_dil = prev_sup.copy()
+            sup_dil[:-1] |= prev_sup[1:]
+            sup_dil[1:] |= prev_sup[:-1]
+            occ[check_r, :] = row_occ & sup_dil
 
-        cells = [cell for cell in cells if occ[cell[1], cell[0]]]
+    act_rows, act_cols = np.where(occ)
+    if act_rows.size > 0:
+        sub_min_c, sub_max_c = int(act_cols.min()), int(act_cols.max())
+        sub_min_r, sub_max_r = int(act_rows.min()), int(act_rows.max())
+    else:
+        sub_min_c, sub_max_c, sub_min_r, sub_max_r = 0, COLS - 1, 0, ROWS - 1
 
-        if cells:
-            a_cols = np.array([cell[0] for cell in cells], dtype=np.int32)
-            a_rows = np.array([cell[1] for cell in cells], dtype=np.int32)
-            sub_min_c, sub_max_c = int(a_cols.min()), int(a_cols.max())
-            sub_min_r, sub_max_r = int(a_rows.min()), int(a_rows.max())
+    cells: List[List[int]] = [
+        [c, r, i_v, l_v, rg, hw, hs, hz, u_v, v_v]
+        for c, r, i_v, l_v, rg, hw, hs, hz, u_v, v_v in zip(
+            act_cols.tolist(),
+            act_rows.tolist(),
+            idx_2d[act_rows, act_cols].tolist(),
+            lum_2d[act_rows, act_cols].tolist(),
+            reg_2d[act_rows, act_cols].tolist(),
+            hw_int_2d[act_rows, act_cols].tolist(),
+            hs_2d[act_rows, act_cols].tolist(),
+            hz_2d[act_rows, act_cols].tolist(),
+            u_int_2d[act_rows, act_cols].tolist(),
+            v_int_2d[act_rows, act_cols].tolist(),
+        )
+    ]
 
     def serialize_eye(eye: Dict[str, float]) -> Dict[str, Any]:
         tilt = float(eye.get("tilt", 0.0))
@@ -1639,7 +1694,7 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
         "srcW": CANVAS_W,
         "srcH": CANVAS_H,
         "ramp": RAMP,
-        "engineVersion": 3,
+        "engineVersion": 4,
         "hasEyes": has_eyes,
         "fgCoverage": round(len(cells) / float(COLS * ROWS), 4),
         "visionEngine": "mediapipe" if mp_face is not None or has_person else get_active_vision_backend(),

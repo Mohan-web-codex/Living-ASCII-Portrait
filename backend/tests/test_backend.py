@@ -65,7 +65,7 @@ def test_health_endpoint(client: TestClient) -> None:
     root_res = client.get("/")
     assert root_res.status_code == 200
     assert root_res.json()["status"] == "ok"
-    assert root_res.json()["engineVersion"] == 3
+    assert root_res.json()["engineVersion"] == 4
 
     res = client.get("/api/health")
     assert res.status_code == 200
@@ -76,7 +76,7 @@ def test_health_endpoint(client: TestClient) -> None:
     assert body["vision"] in ("mediapipe", "opencv")
     assert body["pillow"] is True
     assert body["numpy"] is True
-    assert body["engineVersion"] == 3
+    assert body["engineVersion"] == 4
 
 
 @pytest.mark.parametrize(
@@ -101,15 +101,15 @@ def test_create_portrait_formats_and_10_field_schema(
     assert re.fullmatch(r"ananya-[a-z0-9]{3,4}", payload["slug"]), payload["slug"]
 
     pdata = payload["portraitData"]
-    assert pdata["cols"] == 220
-    assert pdata["rows"] == 92
+    assert pdata["cols"] == 240
+    assert pdata["rows"] == 100
     assert pdata["srcW"] == 1024
     assert pdata["srcH"] == 576
     assert pdata["ramp"] == RAMP
     assert "faceCenter" in pdata
     assert "faceBox" in pdata
     assert "eyes" in pdata
-    assert len(pdata["cells"]) > 500
+    assert len(pdata["cells"]) > 650
 
     # Validate exact 10-field cell tuple & region metadata
     eye_l_cells = []
@@ -121,8 +121,8 @@ def test_create_portrait_formats_and_10_field_schema(
     for cell in pdata["cells"]:
         assert len(cell) == 10
         col, row, idx, lum, reg, hw_int, hs, hz, u_or_edge, v_int = cell
-        assert 0 <= col < 220
-        assert 0 <= row < 92
+        assert 0 <= col < 240
+        assert 0 <= row < 100
         assert 0 <= idx < len(RAMP)
         assert 0 <= lum <= 255
         assert reg in (R_HAIR, R_FACE, R_EYE_L, R_EYE_R, R_BODY)
@@ -376,7 +376,7 @@ def test_normal_bright_portrait_histogram_avoids_blowout(client: TestClient) -> 
     print(
         f"[histogram] total={len(indices)} top3_frac={top3_frac:.3f} distinct={distinct_count} cov={pdata.get('fgCoverage')}"
     )
-    assert pdata["engineVersion"] == 3
+    assert pdata["engineVersion"] == 4
     assert 0.03 <= top3_frac <= 0.16, f"top3_frac outside sweet spot [0.03, 0.16]: {top3_frac:.3f}"
     assert distinct_count >= 14, f"Expected >= 14 distinct ramp indices, got {distinct_count}"
 
@@ -505,7 +505,7 @@ def test_diverse_aspect_ratios_and_resolutions(
     )
     assert res.status_code == 201, res.text
     pdata = res.json()["portraitData"]
-    assert pdata["engineVersion"] == 3
+    assert pdata["engineVersion"] == 4
     assert len(pdata["cells"]) > 250
 
 
@@ -600,8 +600,8 @@ def test_reupload_same_image_fresh_slugs_and_gzip_transfer(client: TestClient) -
     assert r1.status_code == 201 and r2.status_code == 201
     s1, s2 = r1.json()["slug"], r2.json()["slug"]
     assert s1 != s2
-    assert r1.json()["portraitData"]["engineVersion"] == 3
-    assert r2.json()["portraitData"]["engineVersion"] == 3
+    assert r1.json()["portraitData"]["engineVersion"] == 4
+    assert r2.json()["portraitData"]["engineVersion"] == 4
 
     # Request compressed response over HTTP with ?count_view=false (read-only lookup)
     gz_res = client.get(

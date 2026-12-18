@@ -66,7 +66,7 @@ app.add_middleware(
 
 @app.get("/")
 def root_status() -> dict[str, Any]:
-    return {"service": "living-ascii-api", "status": "ok", "engineVersion": 3}
+    return {"service": "living-ascii-api", "status": "ok", "engineVersion": 4}
 
 
 @app.get("/api/health", response_model=HealthResponse)
@@ -78,7 +78,7 @@ def health_check(response: Response) -> HealthResponse:
         vision=get_active_vision_backend(),
         pillow=bool(PIL.__version__),
         numpy=bool(np.__version__),
-        engineVersion=3,
+        engineVersion=4,
     )
 
 
