@@ -1121,14 +1121,35 @@ def _preprocess_foreground_clahe(
             lum_base,
         )
 
-    # Subtle (~0.22) interior-only unsharp detail (zero outer silhouette or border halo)
-    erode_r = max(4, int(round(w * 0.016)))
+    # Feature-aware multi-scale DoG detail strictly inside eroded interior mask (0.0 at outer edge)
+    erode_r = max(4, int(round(w * 0.015)))
     erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (erode_r * 2 + 1, erode_r * 2 + 1))
     fg_interior = cv2.erode((fg_mask > 0.55).astype(np.float32), erode_k, borderType=cv2.BORDER_CONSTANT, borderValue=0)
-    fg_interior = cv2.GaussianBlur(fg_interior, (0, 0), max(1.5, w * 0.004), borderType=cv2.BORDER_CONSTANT)
-    blur_detail = cv2.GaussianBlur(lum_base, (0, 0), max(1.1, w * 0.0032), borderType=cv2.BORDER_CONSTANT)
-    sharpened = np.clip(lum_base + (lum_base - blur_detail) * 0.85, 0.0, 255.0)
-    lum_detail = lum_base * (1.0 - 0.22 * fg_interior) + sharpened * (0.22 * fg_interior)
+    fg_interior = cv2.GaussianBlur(fg_interior, (0, 0), max(1.4, w * 0.0038), borderType=cv2.BORDER_CONSTANT)
+
+    detail_w = np.full((h, w), 0.30, dtype=np.float32)
+    fbox = face_info["face_box"]
+    fx, fy, fw, fh = fbox["x"], fbox["y"], fbox["w"], fbox["h"]
+    # Hair halo strands: 0.65 weight outside immediate face box
+    hx0 = max(0, int(round(fx - fw * 0.75)))
+    hx1 = min(w, int(round(fx + fw * 1.75)))
+    hy0 = max(0, int(round(fy - fh * 0.50)))
+    hy1 = min(h, int(round(fy + fh * 1.45)))
+    detail_w[hy0:hy1, hx0:hx1] = 0.65
+    # Core facial landmarks (brows, eyes, nose, lips, glasses rims): 1.00 weight
+    lx0 = max(0, int(round(fx + fw * 0.14)))
+    lx1 = min(w, int(round(fx + fw * 0.86)))
+    ly0 = max(0, int(round(fy + fh * 0.16)))
+    ly1 = min(h, int(round(fy + fh * 0.88)))
+    if lx1 > lx0 and ly1 > ly0:
+        detail_w[ly0:ly1, lx0:lx1] = 1.00
+    detail_w = cv2.GaussianBlur(detail_w, (0, 0), max(2.5, w * 0.008), borderType=cv2.BORDER_CONSTANT)
+    detail_w *= fg_interior
+
+    blur_fine = cv2.GaussianBlur(lum_base, (0, 0), max(0.85, w * 0.0022), borderType=cv2.BORDER_CONSTANT)
+    blur_mid = cv2.GaussianBlur(lum_base, (0, 0), max(1.9, w * 0.0052), borderType=cv2.BORDER_CONSTANT)
+    dog = blur_fine - blur_mid
+    lum_detail = np.clip(lum_base + dog * (0.58 * detail_w), 0.0, 255.0)
 
     # Sweet-spot adaptive exposure normalization (p4..p97/p99, adaptive gamma 0.92..1.18, highlight knee >0.82)
     fg_sample = fg_mask > 0.58
@@ -1141,7 +1162,7 @@ def _preprocess_foreground_clahe(
         p99 = float(np.percentile(active_vals, 99.0))
         fg_med = float(np.median(active_vals))
         shadow_anchor = min(p4 * 0.45, 26.0) if p97 > 160.0 else p4 * 0.80
-        hi_anchor = max(p99, 235.0) if p97 > 175.0 else max(p97, 150.0)
+        hi_anchor = max(p99, 238.0) if p97 > 175.0 else max(p97, 150.0)
         span = max(48.0, hi_anchor - shadow_anchor)
     else:
         fg_med, shadow_anchor, span = 120.0, 0.0, 255.0
@@ -1150,14 +1171,21 @@ def _preprocess_foreground_clahe(
     # Adaptive gamma: gently brighten underexposed dark portraits (0.94), tame bright high-key photos (1.18)
     photo_gamma = _clamp(0.94 + ((fg_med - 72.0) / 108.0) * 0.24, 0.94, 1.18)
     t_g = np.power(t, photo_gamma)
-    # Smooth highlight shoulder above 0.78 so midtones span :..@ and ~4-12% specular highlights reach 8/&/$
-    u_knee = np.clip((t_g - 0.78) / 0.22, 0.0, 1.0)
+    # Smooth highlight shoulder above 0.80 so midtones span :..@ and ~4-12% specular highlights reach 8/&/$
+    u_knee = np.clip((t_g - 0.80) / 0.20, 0.0, 1.0)
     t_out = np.where(
-        t_g > 0.78,
-        0.78 + 0.22 * np.power(u_knee, 1.66),
+        t_g > 0.80,
+        0.80 + 0.20 * np.power(u_knee, 1.62),
         t_g,
     )
     lum_final = np.clip(t_out * 255.0, 0.0, 255.0)
+
+    # Mild bright-background edge de-spill on semi-transparent boundary hair/shoulders
+    pad_e = max(2, min(h, w) // 24)
+    edge_bg_med = float(np.median(np.concatenate([gray_f[:pad_e, :].ravel(), gray_f[:, :pad_e].ravel()])))
+    if edge_bg_med > 160.0:
+        despill = np.where(fg_mask < 0.72, 0.78 + 0.22 * np.clip(fg_mask / 0.72, 0.0, 1.0), 1.0)
+        lum_final *= despill
 
     out = np.clip(lum_final * fg_mask, 0.0, 255.0).astype(np.float32)
     out[0, :] = 0.0
@@ -1371,6 +1399,9 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
     sm_arr[-1, :] = 0.0
     sm_arr[:, 0] = 0.0
     sm_arr[:, -1] = 0.0
+    grad_x = cv2.Sobel(raw_arr, cv2.CV_32F, 1, 0, ksize=3)
+    grad_y = cv2.Sobel(raw_arr, cv2.CV_32F, 0, 1, ksize=3)
+    grad_arr = cv2.magnitude(grad_x, grad_y)
 
     face_box = face_info["face_box"]
     fx, fy, fw, fh = face_box["x"], face_box["y"], face_box["w"], face_box["h"]
@@ -1447,6 +1478,14 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
                 region = R_HAIR
             else:
                 continue
+
+            # Dark-feature crease preservation (brows, lashes, nostrils, lip parting, glasses)
+            if region in (R_FACE, R_EYE_L, R_EYE_R) and fg_val > 0.72:
+                val_p20 = float(np.percentile(patch_raw, 20))
+                cell_grad = float(grad_arr[y0:y1, x0:x1].mean())
+                if cell_grad > 22.0 and val_p20 < val_sm - 9.0:
+                    crease_w = _clamp((cell_grad - 22.0) / 68.0, 0.0, 1.0) * 0.34
+                    raw_v = raw_v * (1.0 - crease_w) + val_p20 * crease_w
 
             # Adaptive exposure-normalized region shaping (no fixed gain blowout)
             if region == R_HAIR:
