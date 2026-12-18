@@ -1,13 +1,18 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Image as ImageIcon } from "lucide-react";
 import { ImageGenerationLoader } from "@/components/ui/image-generation-loader";
 import { AsciiTorusCanvas } from "@/components/AsciiTorusCanvas";
 import { LogoMark } from "@/components/Navbar";
 import { PixelBlockReveal } from "@/components/PixelBlockReveal";
 
-export type LoaderPhase = "loading" | "completing" | "wiping";
+export type LoaderPhase =
+  | "uploading"
+  | "completing"
+  | "navigating"
+  | "waitingForCanvas"
+  | "revealing";
 
 interface AsciiConversionLoaderProps {
   previewUrl: string | null;
@@ -61,34 +66,44 @@ export function AsciiConversionLoader({
   onWipeQuarterReach,
   onWipeComplete,
 }: AsciiConversionLoaderProps) {
+  const [entered, setEntered] = useState(false);
+  useEffect(() => {
+    const id = requestAnimationFrame(() => setEntered(true));
+    return () => cancelAnimationFrame(id);
+  }, []);
+
   const clamped = Math.max(0, Math.min(100, Math.round(progress)));
   const isCompleting = phase === "completing";
-  const isWiping = phase === "wiping";
+  const isDoneStage =
+    phase === "navigating" ||
+    phase === "waitingForCanvas" ||
+    phase === "revealing";
+  const isRevealing = phase === "revealing";
 
   const bandText =
-    progress >= 99.5 || isCompleting || isWiping
+    progress >= 99.5 || isCompleting || isDoneStage
       ? "READY"
-      : clamped <= 45
-        ? "ANALYSING"
-        : clamped <= 85
+      : elapsedMs < 1800
+        ? "PREPARING"
+        : elapsedMs < 3800
           ? "MAPPING"
           : "ENCODING";
 
-  let caption = "Isolating portrait";
+  let caption = "Preparing image";
   let showPulsingEllipsis = false;
-  if (isCompleting || isWiping || progress >= 99.5) {
+  if (isCompleting || isDoneStage || progress >= 99.5) {
     caption = "Ready";
-  } else if (elapsedMs >= 9000) {
-    caption = "Waking engine";
+  } else if (elapsedMs >= 6200) {
+    caption = "Finalizing";
     showPulsingEllipsis = true;
-  } else if (elapsedMs >= 5500) {
-    caption = "Encoding ASCII layers";
-  } else if (elapsedMs >= 2500) {
-    caption = "Mapping eyes & hair";
+  } else if (elapsedMs >= 3800) {
+    caption = "Encoding ASCII";
+  } else if (elapsedMs >= 1800) {
+    caption = "Mapping features";
   }
 
-  // Softly fade & scale down stage right before/during radial block reveal
-  const stageHidden = isWiping;
+  // Smoothly fade & scale down stage right before/during radial block reveal while black tiles stay solid behind
+  const stageHidden = isDoneStage;
 
   return (
     <div
@@ -97,20 +112,23 @@ export function AsciiConversionLoader({
       aria-label={`Converting portrait for ${recipientName}: ${clamped}%, ${caption}`}
       data-progress={progress.toFixed(2)}
       data-phase={phase}
-      className="fixed inset-0 z-[100] flex flex-col items-center justify-center overflow-hidden text-white select-none"
+      className={`fixed inset-0 z-[9999] flex flex-col items-center justify-center overflow-hidden text-white select-none transition-opacity duration-200 ease-out ${
+        entered ? "opacity-100" : "opacity-0"
+      }`}
     >
-      {/* Silky radial multi-wave dissolve revealing pre-mounted LivingAsciiCanvas */}
+      {/* Solid #000000 curtain tiles lifting radially once route + 2 canvas rAF frames are ready */}
       <PixelBlockReveal
-        active={isWiping}
+        active={isRevealing}
+        durationMs={950}
         onQuarterReach={onWipeQuarterReach}
         onComplete={onWipeComplete}
       />
 
       {/* Unified Center Stage */}
       <div
-        className={`relative z-10 flex w-full max-w-4xl flex-col items-center justify-center gap-5 px-4 transition-all duration-300 ease-out sm:gap-8 ${
+        className={`relative z-10 flex w-full max-w-4xl flex-col items-center justify-center gap-5 px-4 transition-all duration-260 ease-out sm:gap-8 ${
           stageHidden
-            ? "scale-[0.96] opacity-0"
+            ? "pointer-events-none scale-[0.96] opacity-0"
             : isCompleting
               ? "scale-[0.985] opacity-95"
               : "scale-100 opacity-100"

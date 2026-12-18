@@ -8,16 +8,18 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   AsciiConversionLoader,
   type LoaderPhase,
 } from "@/components/AsciiConversionLoader";
+import { optimizeImageForUpload } from "@/lib/image-optimize";
 import type { PortraitRecord, PortraitUploadPayload } from "@/types/portrait";
 
+type TransitionStage = "idle" | LoaderPhase;
+
 interface TransitionState {
-  active: boolean;
-  phase: LoaderPhase;
+  stage: TransitionStage;
   progress: number;
   elapsedMs: number;
   previewUrl: string | null;
@@ -42,9 +44,9 @@ const PortraitTransitionContext =
 
 const CACHE_KEY_PREFIX = "living_ascii_portrait:";
 
-function easeOutCubic(t: number): number {
-  const inv = 1 - Math.max(0, Math.min(1, t));
-  return 1 - inv * inv * inv;
+function easeInOutQuad(t: number): number {
+  const x = Math.max(0, Math.min(1, t));
+  return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
 }
 
 export function PortraitTransitionProvider({
@@ -53,9 +55,9 @@ export function PortraitTransitionProvider({
   children: React.ReactNode;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   const [state, setState] = useState<TransitionState>({
-    active: false,
-    phase: "loading",
+    stage: "idle",
     progress: 0,
     elapsedMs: 0,
     previewUrl: null,
@@ -70,9 +72,15 @@ export function PortraitTransitionProvider({
   const readySignaledRef = useRef<boolean>(false);
   const entranceReleasedRef = useRef<boolean>(false);
   const entranceListenersRef = useRef<Set<() => void>>(new Set());
-  const fallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const waitingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const navSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const stageRef = useRef<TransitionStage>("idle");
+
+  useEffect(() => {
+    stageRef.current = state.stage;
+  }, [state.stage]);
 
   const revokeLoaderPreview = useCallback(() => {
     if (loaderPreviewUrlRef.current) {
@@ -86,13 +94,17 @@ export function PortraitTransitionProvider({
       cancelAnimationFrame(progressRafRef.current);
       progressRafRef.current = 0;
     }
-    if (fallbackTimerRef.current) {
-      clearTimeout(fallbackTimerRef.current);
-      fallbackTimerRef.current = null;
+    if (waitingTimeoutRef.current) {
+      clearTimeout(waitingTimeoutRef.current);
+      waitingTimeoutRef.current = null;
     }
     if (holdTimerRef.current) {
       clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
+    }
+    if (navSafetyTimerRef.current) {
+      clearTimeout(navSafetyTimerRef.current);
+      navSafetyTimerRef.current = null;
     }
   }, []);
 
@@ -116,26 +128,62 @@ export function PortraitTransitionProvider({
     }
   }, []);
 
-  const beginWipe = useCallback(() => {
-    if (fallbackTimerRef.current) {
-      clearTimeout(fallbackTimerRef.current);
-      fallbackTimerRef.current = null;
+  const beginReveal = useCallback(() => {
+    if (waitingTimeoutRef.current) {
+      clearTimeout(waitingTimeoutRef.current);
+      waitingTimeoutRef.current = null;
     }
     setState((prev) =>
-      prev.active && prev.phase !== "wiping"
-        ? { ...prev, phase: "wiping", progress: 100 }
+      prev.stage !== "idle" && prev.stage !== "revealing"
+        ? { ...prev, stage: "revealing", progress: 100 }
         : prev,
     );
   }, []);
+
+  // Zero-flash guard: never advance from navigating -> waitingForCanvas until pathname matches /{slug}
+  useEffect(() => {
+    const target = targetSlugRef.current;
+    if (!target) return;
+    const expectedPath = `/${target}`;
+    if (pathname !== expectedPath) return;
+
+    if (navSafetyTimerRef.current) {
+      clearTimeout(navSafetyTimerRef.current);
+      navSafetyTimerRef.current = null;
+    }
+
+    if (stageRef.current === "navigating") {
+      if (readySignaledRef.current) {
+        // Canvas already painted 2 rAF frames + fonts ready -> dissolve immediately
+        beginReveal();
+      } else {
+        setState((prev) =>
+          prev.stage === "navigating"
+            ? { ...prev, stage: "waitingForCanvas", progress: 100 }
+            : prev,
+        );
+        // 3s safety fallback strictly inside waitingForCanvas after route has already switched
+        waitingTimeoutRef.current = setTimeout(() => {
+          beginReveal();
+        }, 3000);
+      }
+    }
+  }, [beginReveal, pathname]);
 
   const notifyPortraitMounted = useCallback(
     (slug: string) => {
       if (targetSlugRef.current && targetSlugRef.current === slug) {
         readySignaledRef.current = true;
-        beginWipe();
+        if (
+          stageRef.current === "waitingForCanvas" ||
+          (typeof window !== "undefined" &&
+            window.location.pathname === `/${slug}`)
+        ) {
+          beginReveal();
+        }
       }
     },
-    [beginWipe],
+    [beginReveal],
   );
 
   const isWaitingForEntrance = useCallback((slug: string) => {
@@ -180,8 +228,7 @@ export function PortraitTransitionProvider({
     readySignaledRef.current = false;
     revokeLoaderPreview();
     setState({
-      active: false,
-      phase: "loading",
+      stage: "idle",
       progress: 0,
       elapsedMs: 0,
       previewUrl: null,
@@ -212,7 +259,7 @@ export function PortraitTransitionProvider({
       const reducedMotion = window.matchMedia(
         "(prefers-reduced-motion: reduce)",
       ).matches;
-      const minShowcaseMs = reducedMotion ? 320 : 1650;
+      const minShowcaseMs = reducedMotion ? 320 : 1850;
       const startedAt = performance.now();
       let lastNow = startedAt;
 
@@ -222,11 +269,10 @@ export function PortraitTransitionProvider({
       let apiFailed = false;
       let finishStartedAt = 0;
       let finishStartProgress = 0;
-      let completingStarted = false;
+      let completingDispatched = false;
 
       setState({
-        active: true,
-        phase: "loading",
+        stage: "uploading",
         progress: 0,
         elapsedMs: 0,
         previewUrl: ownedPreviewUrl,
@@ -243,25 +289,33 @@ export function PortraitTransitionProvider({
         const elapsedSec = elapsedMs * 0.001;
 
         if (!apiDone || elapsedMs < minShowcaseMs) {
-          // Asymptotic easing curve:
-          // 0 -> 72% over ~1.8s, 72 -> 90% over ~2.5s, 90 -> 98.4% continuous exponential creep
+          // Slow-to-fast progressive momentum curve:
+          // 0.0s - 1.8s: calm deliberate ramp (0% -> ~14%)
+          // 1.8s - 3.8s: picking up pace (~14% -> ~36%)
+          // 3.8s - 6.2s: noticeably faster glide (~36% -> ~66%)
+          // > 6.2s: continuous smooth momentum creep up toward 96.5%
           let targetPct: number;
           if (elapsedSec <= 1.8) {
             const t1 = Math.min(1, elapsedSec / 1.8);
-            targetPct = 72 * (1 - Math.pow(1 - t1, 2.2));
+            targetPct = 14 * Math.pow(t1, 1.45);
             displayPct = Math.max(displayPct, targetPct);
-          } else if (elapsedSec <= 4.3) {
-            const t2 = Math.min(1, (elapsedSec - 1.8) / 2.5);
-            targetPct = 72 + 18 * (1 - Math.pow(1 - t2, 1.6));
+          } else if (elapsedSec <= 3.8) {
+            const t2 = Math.min(1, (elapsedSec - 1.8) / 2.0);
+            targetPct = 14 + 22 * Math.pow(t2, 1.18);
+            displayPct = Math.max(displayPct, targetPct);
+          } else if (elapsedSec <= 6.2) {
+            const t3 = Math.min(1, (elapsedSec - 3.8) / 2.4);
+            targetPct = 36 + 30 * Math.pow(t3, 1.05);
             displayPct = Math.max(displayPct, targetPct);
           } else {
-            displayPct = Math.max(displayPct, 90);
-            displayPct += (98.4 - displayPct) * (1 - Math.exp(-dt * 0.34));
+            displayPct = Math.max(displayPct, 66);
+            displayPct += (96.5 - displayPct) * (1 - Math.exp(-dt * 0.42));
           }
 
           setState((prev) => ({
             ...prev,
-            progress: Math.min(98.4, displayPct),
+            stage: "uploading",
+            progress: Math.min(96.5, displayPct),
             elapsedMs,
           }));
           progressRafRef.current = requestAnimationFrame(tick);
@@ -270,55 +324,72 @@ export function PortraitTransitionProvider({
 
         if (finishStartedAt === 0 && apiResult) {
           finishStartedAt = now;
-          finishStartProgress = Math.min(98.4, displayPct);
+          finishStartProgress = Math.min(96.5, displayPct);
           router.prefetch(`/${apiResult.slug}`);
         }
 
-        // Smooth easeOutCubic completion from currentPct -> 100% over ~620ms
-        const rampDur = reducedMotion ? 140 : 620;
+        // Smooth easeInOutQuad acceleration from currentPct -> 100% over ~540ms
+        const rampDur = reducedMotion ? 140 : 540;
         const rampP = Math.min(1, (now - finishStartedAt) / rampDur);
-        const eased = easeOutCubic(rampP);
+        const eased = easeInOutQuad(rampP);
         const pct = finishStartProgress + (100 - finishStartProgress) * eased;
 
         setState((prev) => ({
           ...prev,
-          phase: rampP >= 1 ? "completing" : "loading",
+          stage: "completing",
           progress: pct,
           elapsedMs,
         }));
 
         if (rampP < 1) {
           progressRafRef.current = requestAnimationFrame(tick);
-        } else if (apiResult && !completingStarted) {
-          completingStarted = true;
+        } else if (apiResult && !completingDispatched) {
+          completingDispatched = true;
           const slug = apiResult.slug;
-          const holdMs = reducedMotion ? 80 : 220;
+          const holdMs = reducedMotion ? 60 : 180;
           holdTimerRef.current = setTimeout(() => {
             targetSlugRef.current = slug;
+            setState((prev) => ({
+              ...prev,
+              stage: "navigating",
+              progress: 100,
+            }));
             router.push(`/${slug}`);
-            fallbackTimerRef.current = setTimeout(() => {
-              beginWipe();
-            }, 1200);
+            // Last-resort safety if client navigation took > 4.5s without pathname updating
+            navSafetyTimerRef.current = setTimeout(() => {
+              if (
+                stageRef.current === "navigating" &&
+                typeof window !== "undefined" &&
+                window.location.pathname === `/${slug}`
+              ) {
+                beginReveal();
+              }
+            }, 4500);
           }, holdMs);
         }
       };
 
       progressRafRef.current = requestAnimationFrame(tick);
 
-      const formData = new FormData();
-      formData.append("file", payload.file);
-      formData.append("recipientName", payload.recipientName);
-      formData.append("occasion", payload.occasion);
-      if (payload.customReason) {
-        formData.append("customReason", payload.customReason);
-      }
+      void (async () => {
+        try {
+          const uploadFile = await optimizeImageForUpload(payload.file);
+          if (controller.signal.aborted) return;
 
-      fetch("/api/portraits", {
-        method: "POST",
-        body: formData,
-        signal: controller.signal,
-      })
-        .then(async (res) => {
+          const formData = new FormData();
+          formData.append("file", uploadFile);
+          formData.append("recipientName", payload.recipientName);
+          formData.append("occasion", payload.occasion);
+          if (payload.customReason) {
+            formData.append("customReason", payload.customReason);
+          }
+
+          const res = await fetch("/api/portraits", {
+            method: "POST",
+            body: formData,
+            cache: "no-store",
+            signal: controller.signal,
+          });
           const data = await res.json().catch(() => null);
           if (!res.ok || !data || !data.slug) {
             const detail =
@@ -327,9 +398,8 @@ export function PortraitTransitionProvider({
                 : `Conversion failed (HTTP ${res.status}).`;
             throw new Error(detail);
           }
-          return data as PortraitRecord;
-        })
-        .then((record) => {
+
+          const record = data as PortraitRecord;
           memoryCacheRef.current.set(record.slug, record);
           try {
             window.sessionStorage.setItem(
@@ -337,19 +407,17 @@ export function PortraitTransitionProvider({
               JSON.stringify(record),
             );
           } catch {
-            // ignore quota errors; memoryCacheRef still holds the record
+            // ignore quota errors
           }
           apiResult = record;
           apiDone = true;
-        })
-        .catch((err: unknown) => {
+        } catch (err: unknown) {
           if (controller.signal.aborted) return;
           apiFailed = true;
           cleanupTimers();
           revokeLoaderPreview();
           setState({
-            active: false,
-            phase: "loading",
+            stage: "idle",
             progress: 0,
             elapsedMs: 0,
             previewUrl: null,
@@ -361,9 +429,10 @@ export function PortraitTransitionProvider({
               ? err.message
               : "Something went wrong converting your portrait. Please try again.";
           onError(message);
-        });
+        }
+      })();
     },
-    [beginWipe, cleanupTimers, revokeLoaderPreview, router],
+    [beginReveal, cleanupTimers, revokeLoaderPreview, router],
   );
 
   return (
@@ -377,14 +446,14 @@ export function PortraitTransitionProvider({
       }}
     >
       {children}
-      {state.active && (
+      {state.stage !== "idle" && (
         <AsciiConversionLoader
           previewUrl={state.previewUrl}
           fileName={state.fileName}
           recipientName={state.recipientName}
           progress={state.progress}
           elapsedMs={state.elapsedMs}
-          phase={state.phase}
+          phase={state.stage}
           onWipeQuarterReach={releaseEntrance}
           onWipeComplete={handleWipeComplete}
         />

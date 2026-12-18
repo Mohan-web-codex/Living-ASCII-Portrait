@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = { "Cache-Control": "no-store, max-age=0" };
+
 const BACKEND_URL = (
   process.env.BACKEND_API_URL || "http://127.0.0.1:8000"
 ).replace(/\/+$/, "");
@@ -33,13 +37,13 @@ export async function GET(
     const text = await upstream.text();
     return NextResponse.json(
       { detail: text || "Failed to load portrait." },
-      { status: upstream.status },
+      { status: upstream.status, headers: NO_STORE_HEADERS },
     );
   } catch (error) {
     console.error("[API /api/portraits/[slug] GET] Proxy error:", error);
     return NextResponse.json(
       { detail: "Portrait service is unreachable." },
-      { status: 502 },
+      { status: 502, headers: NO_STORE_HEADERS },
     );
   }
 }

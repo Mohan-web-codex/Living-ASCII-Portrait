@@ -140,8 +140,7 @@ export function UploadStudio() {
     setSubmitError(null);
   };
 
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
+  const triggerSubmit = () => {
     if (!canSubmit || !selectedFile) return;
 
     setSubmitError(null);
@@ -157,6 +156,11 @@ export function UploadStudio() {
     startConversion(payload, previewUrl, (message) => {
       setSubmitError(message);
     });
+  };
+
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    triggerSubmit();
   };
 
   const fileExtension =
@@ -372,13 +376,24 @@ export function UploadStudio() {
         {submitError && (
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+            className="flex items-center justify-between gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300"
           >
-            <AlertCircle
-              className="mt-0.5 h-4 w-4 shrink-0"
-              aria-hidden="true"
-            />
-            <span>{submitError}</span>
+            <div className="flex min-w-0 items-start gap-2">
+              <AlertCircle
+                className="mt-0.5 h-4 w-4 shrink-0"
+                aria-hidden="true"
+              />
+              <span className="min-w-0 break-words">{submitError}</span>
+            </div>
+            {canSubmit && (
+              <button
+                type="button"
+                onClick={triggerSubmit}
+                className="shrink-0 cursor-pointer rounded-md border border-red-500/40 bg-red-500/15 px-2.5 py-1 text-[11px] font-medium text-red-800 transition-colors hover:bg-red-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 dark:text-red-100"
+              >
+                Try Again
+              </button>
+            )}
           </div>
         )}
 

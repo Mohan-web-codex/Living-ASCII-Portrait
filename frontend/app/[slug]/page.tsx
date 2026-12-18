@@ -3,6 +3,8 @@ import { notFound } from "next/navigation";
 import { PortraitViewer } from "@/components/PortraitViewer";
 import type { PortraitRecord } from "@/types/portrait";
 
+export const dynamic = "force-dynamic";
+
 const BACKEND_URL = (
   process.env.BACKEND_API_URL || "http://127.0.0.1:8000"
 ).replace(/\/+$/, "");
@@ -100,5 +102,5 @@ export default async function ShortPortraitPage({
   if (!clean || RESERVED_ROOT_SLUGS.has(clean)) {
     notFound();
   }
-  return <PortraitViewer slug={clean} />;
+  return <PortraitViewer key={clean} slug={clean} />;
 }

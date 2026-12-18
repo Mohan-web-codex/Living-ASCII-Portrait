@@ -40,6 +40,9 @@ export interface PortraitData {
   srcW: number;
   srcH: number;
   ramp: string;
+  engineVersion?: number;
+  hasEyes?: boolean;
+  fgCoverage?: number;
   visionEngine?: "mediapipe" | "opencv" | string;
   faceCenter: [number, number];
   faceBox?: {
