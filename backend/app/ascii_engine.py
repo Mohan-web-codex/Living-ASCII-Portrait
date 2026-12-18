@@ -129,6 +129,36 @@ def _init_vision_runners() -> None:
         _VISION_INITIALIZED = True
 
 
+_CASCADE_LOCK = threading.Lock()
+_HAAR_FACE_CASCADE: Optional[cv2.CascadeClassifier] = None
+_HAAR_EYE_CASCADE: Optional[cv2.CascadeClassifier] = None
+_CASCADES_INITIALIZED = False
+
+
+def _init_haar_cascades() -> None:
+    global _HAAR_FACE_CASCADE, _HAAR_EYE_CASCADE, _CASCADES_INITIALIZED
+    if _CASCADES_INITIALIZED:
+        return
+    with _CASCADE_LOCK:
+        if _CASCADES_INITIALIZED:
+            return
+        face_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
+        if face_path.exists():
+            clf = cv2.CascadeClassifier(str(face_path))
+            _HAAR_FACE_CASCADE = None if clf.empty() else clf
+        eye_path = Path(cv2.data.haarcascades) / "haarcascade_eye.xml"
+        if eye_path.exists():
+            clf_e = cv2.CascadeClassifier(str(eye_path))
+            _HAAR_EYE_CASCADE = None if clf_e.empty() else clf_e
+        _CASCADES_INITIALIZED = True
+
+
+def warmup_vision_models() -> None:
+    """Eagerly load MediaPipe segmenter/landmarker & OpenCV cascades once during FastAPI startup."""
+    _init_vision_runners()
+    _init_haar_cascades()
+
+
 def get_active_vision_backend() -> str:
     _init_vision_runners()
     if _FACE_LANDMARKER is not None or _BINARY_SEGMENTER is not None or _MULTICLASS_SEGMENTER is not None:
@@ -589,20 +619,20 @@ def _run_mediapipe(rgb: np.ndarray, gray: np.ndarray) -> Dict[str, Any]:
 
 def _detect_face_opencv(gray: np.ndarray) -> Optional[Dict[str, Any]]:
     """OpenCV Haar face/eye fallback with CLAHE pre-enhancement for backlit/low-contrast portraits."""
-    h, w = gray.shape
-    cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
-    if not cascade_path.exists():
+    _init_haar_cascades()
+    if _HAAR_FACE_CASCADE is None:
         return None
-    face_cascade = cv2.CascadeClassifier(str(cascade_path))
+    h, w = gray.shape
     gray_u8 = np.clip(gray, 0, 255).astype(np.uint8)
     clahe_u8 = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray_u8)
-    faces = face_cascade.detectMultiScale(
-        clahe_u8, scaleFactor=1.1, minNeighbors=4, minSize=(48, 48)
-    )
-    if len(faces) == 0:
-        faces = face_cascade.detectMultiScale(
-            gray_u8, scaleFactor=1.1, minNeighbors=4, minSize=(48, 48)
+    with _CASCADE_LOCK:
+        faces = _HAAR_FACE_CASCADE.detectMultiScale(
+            clahe_u8, scaleFactor=1.1, minNeighbors=4, minSize=(48, 48)
         )
+        if len(faces) == 0:
+            faces = _HAAR_FACE_CASCADE.detectMultiScale(
+                gray_u8, scaleFactor=1.1, minNeighbors=4, minSize=(48, 48)
+            )
     if len(faces) == 0:
         return None
 
@@ -634,13 +664,14 @@ def _detect_face_opencv(gray: np.ndarray) -> Optional[Dict[str, Any]]:
         "lower_y": fy + fh * 0.412,
     }
 
-    eye_cascade_path = Path(cv2.data.haarcascades) / "haarcascade_eye.xml"
-    if eye_cascade_path.exists():
-        eye_cascade = cv2.CascadeClassifier(str(eye_cascade_path))
+    if _HAAR_EYE_CASCADE is not None:
         roi_y0 = fy + int(fh * 0.22)
         roi_y1 = fy + int(fh * 0.54)
         roi = gray[roi_y0:roi_y1, fx : fx + fw].astype(np.uint8)
-        eyes = eye_cascade.detectMultiScale(roi, scaleFactor=1.08, minNeighbors=4, minSize=(14, 10))
+        with _CASCADE_LOCK:
+            eyes = _HAAR_EYE_CASCADE.detectMultiScale(
+                roi, scaleFactor=1.08, minNeighbors=4, minSize=(14, 10)
+            )
         if len(eyes) >= 2:
             left_candidates = [
                 e

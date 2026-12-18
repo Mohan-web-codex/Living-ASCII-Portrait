@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional, TypeVar
 
 from .schemas import PortraitResponse, generate_unique_slug
 
@@ -16,51 +18,132 @@ except ImportError:  # pragma: no cover
     psycopg = None
     dict_row = None
 
+T = TypeVar("T")
+
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SQLITE_PATH = BACKEND_ROOT / "data" / "portraits.db"
 
 
 class PortraitStorage:
-    """Unified repository supporting Neon Postgres (DATABASE_URL) or local SQLite fallback."""
+    """Unified repository supporting Neon Postgres (DATABASE_URL) with connection reuse or local SQLite fallback."""
 
     def __init__(self, database_url: Optional[str] = None, sqlite_path: Optional[Path] = None) -> None:
         self.database_url = (database_url or os.environ.get("DATABASE_URL") or "").strip() or None
         self.sqlite_path = sqlite_path or Path(
             os.environ.get("PORTRAIT_DB_PATH") or str(DEFAULT_SQLITE_PATH)
         )
+        self._init_lock = threading.Lock()
+        self._initialized = False
+        self._pg_pool: queue.LifoQueue[Any] = queue.LifoQueue(maxsize=4)
 
     @property
     def backend_kind(self) -> str:
         return "postgres" if self.database_url else "sqlite"
 
-    def init_db(self) -> None:
-        if self.database_url:
-            if psycopg is None:
-                raise RuntimeError("psycopg is required when DATABASE_URL is configured.")
-            schema_sql = (BACKEND_ROOT / "schema.sql").read_text(encoding="utf-8")
-            with psycopg.connect(self.database_url, autocommit=True) as conn:
-                with conn.cursor() as cur:
-                    cur.execute(schema_sql)
-            return
+    def close_pool(self) -> None:
+        while True:
+            try:
+                conn = self._pg_pool.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                if not conn.closed:
+                    conn.close()
+            except Exception:
+                pass
 
-        self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.sqlite_path) as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS portraits (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    slug TEXT NOT NULL UNIQUE,
-                    recipient_name TEXT NOT NULL,
-                    occasion TEXT NOT NULL,
-                    custom_reason TEXT,
-                    portrait_data TEXT NOT NULL,
-                    view_count INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL
+    def _acquire_pg(self):
+        assert psycopg is not None and self.database_url is not None
+        while True:
+            try:
+                conn = self._pg_pool.get_nowait()
+            except queue.Empty:
+                return psycopg.connect(
+                    self.database_url,
+                    autocommit=True,
+                    row_factory=dict_row,
+                    connect_timeout=10,
                 )
-                """
-            )
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_portraits_slug ON portraits (slug)")
-            conn.commit()
+            if not getattr(conn, "closed", True):
+                return conn
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _release_pg(self, conn: Any) -> None:
+        if conn is None or getattr(conn, "closed", True):
+            return
+        try:
+            self._pg_pool.put_nowait(conn)
+        except queue.Full:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _with_pg_conn(self, fn: Callable[[Any], T]) -> T:
+        assert psycopg is not None
+        last_exc: Optional[Exception] = None
+        for attempt in range(2):
+            conn = self._acquire_pg()
+            try:
+                result = fn(conn)
+                self._release_pg(conn)
+                return result
+            except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
+                last_exc = exc
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if attempt == 0:
+                    continue
+                raise
+            except Exception:
+                self._release_pg(conn)
+                raise
+        assert last_exc is not None
+        raise last_exc
+
+    def init_db(self) -> None:
+        if self._initialized:
+            return
+        with self._init_lock:
+            if self._initialized:
+                return
+            if self.database_url:
+                if psycopg is None:
+                    raise RuntimeError("psycopg is required when DATABASE_URL is configured.")
+                schema_sql = (BACKEND_ROOT / "schema.sql").read_text(encoding="utf-8")
+
+                def _apply_schema(conn: Any) -> None:
+                    with conn.cursor() as cur:
+                        cur.execute(schema_sql)
+
+                self._with_pg_conn(_apply_schema)
+                self._initialized = True
+                return
+
+            self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(self.sqlite_path) as conn:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS portraits (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        slug TEXT NOT NULL UNIQUE,
+                        recipient_name TEXT NOT NULL,
+                        occasion TEXT NOT NULL,
+                        custom_reason TEXT,
+                        portrait_data TEXT NOT NULL,
+                        view_count INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_portraits_slug ON portraits (slug)")
+                conn.commit()
+            self._initialized = True
 
     def create_portrait(
         self,
@@ -99,8 +182,7 @@ class PortraitStorage:
         custom_reason: Optional[str],
         serialized_data: str,
     ) -> PortraitResponse:
-        assert psycopg is not None and self.database_url is not None
-        with psycopg.connect(self.database_url, autocommit=True, row_factory=dict_row) as conn:
+        def _exec(conn: Any) -> PortraitResponse:
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -130,6 +212,8 @@ class PortraitStorage:
                     viewCount=int(row["view_count"]),
                     portraitData=data,
                 )
+
+        return self._with_pg_conn(_exec)
 
     def _insert_sqlite(
         self,
@@ -165,8 +249,7 @@ class PortraitStorage:
     ) -> Optional[PortraitResponse]:
         self.init_db()
         if self.database_url:
-            assert psycopg is not None
-            with psycopg.connect(self.database_url, autocommit=True, row_factory=dict_row) as conn:
+            def _fetch_pg(conn: Any) -> Optional[PortraitResponse]:
                 with conn.cursor() as cur:
                     if increment_view:
                         cur.execute(
@@ -208,6 +291,8 @@ class PortraitStorage:
                         viewCount=int(row["view_count"]),
                         portraitData=data,
                     )
+
+            return self._with_pg_conn(_fetch_pg)
 
         with sqlite3.connect(self.sqlite_path) as conn:
             conn.row_factory = sqlite3.Row
