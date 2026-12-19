@@ -1,10 +1,9 @@
-import type { LocalArtKind } from "@/components/AsciiArtPiece";
+import type { OccasionArtKind } from "@/components/AsciiArtPiece";
 
 export interface OccasionIntroConfig {
   headline: string;
   compactHeadline: string;
-  piece: string;
-  fallbackKind: LocalArtKind;
+  artKind: OccasionArtKind;
   colors: [string, string, string];
   glowRgba: string;
   sparkleColors: [string, string, string];
@@ -60,12 +59,11 @@ export function resolveOccasionIntro(
     return {
       headline: wrapShortPhrase(compact, isMobile),
       compactHeadline: compact,
-      piece: "birthday-cake",
-      fallbackKind: "cake",
+      artKind: "cake",
       colors: ["#ff6188", "#fc9867", "#ffd866"],
-      glowRgba: "rgba(255, 118, 136, 0.22)",
+      glowRgba: "rgba(255, 134, 118, 0.20)",
       sparkleColors: ["#ff6188", "#ffd866", "#fdf9f3"],
-      ctaLabel: "Continue to Portrait",
+      ctaLabel: "Reveal Portrait",
       dedicationNote: !shortCustom && cleanCustom ? cleanCustom : null,
     };
   }
@@ -78,33 +76,26 @@ export function resolveOccasionIntro(
     return {
       headline: wrapShortPhrase(compact, isMobile),
       compactHeadline: compact,
-      piece: "valentine-hearts",
-      fallbackKind: "heart",
+      artKind: "twin-hearts",
       colors: ["#f59e0b", "#fb7185", "#fde68a"],
       glowRgba: "rgba(251, 113, 133, 0.22)",
       sparkleColors: ["#f59e0b", "#fb7185", "#fde68a"],
-      ctaLabel: "Continue to Portrait",
+      ctaLabel: "Reveal Portrait",
       dedicationNote: !shortCustom && cleanCustom ? cleanCustom : null,
     };
   }
 
   // 3. Love / Romantic / Valentine / Proposal
   if (/(love|valentine|crush|bae|forever|heart|proposal|propose)/i.test(lower)) {
-    const literalLoveYou = cleanOccasion.toLowerCase() === "love you";
-    const compact = shortCustom
-      ? cleanCustom.toUpperCase()
-      : literalLoveYou
-        ? "LOVE YOU"
-        : "I LOVE YOU";
+    const compact = shortCustom ? cleanCustom.toUpperCase() : "I LOVE YOU";
     return {
       headline: wrapShortPhrase(compact, isMobile),
       compactHeadline: compact,
-      piece: "heart-3d",
-      fallbackKind: "heart",
+      artKind: "heart",
       colors: ["#ff4d79", "#ff7597", "#ffb3c6"],
       glowRgba: "rgba(255, 77, 121, 0.24)",
       sparkleColors: ["#ff4d79", "#ffb3c6", "#fdf9f3"],
-      ctaLabel: "Continue to Portrait",
+      ctaLabel: "Reveal Portrait",
       dedicationNote: !shortCustom && cleanCustom ? cleanCustom : null,
     };
   }
@@ -115,12 +106,11 @@ export function resolveOccasionIntro(
     return {
       headline: wrapShortPhrase(compact, isMobile),
       compactHeadline: compact,
-      piece: "rotating-star",
-      fallbackKind: "stars",
+      artKind: "fireworks",
       colors: ["#38bdf8", "#818cf8", "#fde047"],
       glowRgba: "rgba(56, 189, 248, 0.22)",
       sparkleColors: ["#38bdf8", "#fde047", "#ffffff"],
-      ctaLabel: "Continue to Portrait",
+      ctaLabel: "Reveal Portrait",
       dedicationNote: !shortCustom && cleanCustom ? cleanCustom : null,
     };
   }
@@ -131,12 +121,11 @@ export function resolveOccasionIntro(
     return {
       headline: wrapShortPhrase(compact, isMobile),
       compactHeadline: compact,
-      piece: "diwali-diyas",
-      fallbackKind: "diyas",
+      artKind: "diya",
       colors: ["#f97316", "#facc15", "#fef08a"],
       glowRgba: "rgba(249, 115, 22, 0.22)",
       sparkleColors: ["#f97316", "#facc15", "#fef08a"],
-      ctaLabel: "Continue to Portrait",
+      ctaLabel: "Reveal Portrait",
       dedicationNote: !shortCustom && cleanCustom ? cleanCustom : null,
     };
   }
@@ -147,12 +136,11 @@ export function resolveOccasionIntro(
     return {
       headline: wrapShortPhrase(compact, isMobile),
       compactHeadline: compact,
-      piece: "christmas-tree",
-      fallbackKind: "tree",
+      artKind: "tree",
       colors: ["#22c55e", "#ef4444", "#fde08a"],
       glowRgba: "rgba(34, 197, 94, 0.20)",
       sparkleColors: ["#22c55e", "#ef4444", "#fde047"],
-      ctaLabel: "Continue to Portrait",
+      ctaLabel: "Reveal Portrait",
       dedicationNote: !shortCustom && cleanCustom ? cleanCustom : null,
     };
   }
@@ -163,12 +151,11 @@ export function resolveOccasionIntro(
     return {
       headline: wrapShortPhrase(compact, isMobile),
       compactHeadline: compact,
-      piece: "new-year-countdown",
-      fallbackKind: "stars",
+      artKind: "countdown-fireworks",
       colors: ["#facc15", "#38bdf8", "#f472b6"],
       glowRgba: "rgba(250, 204, 21, 0.22)",
       sparkleColors: ["#facc15", "#38bdf8", "#f472b6"],
-      ctaLabel: "Continue to Portrait",
+      ctaLabel: "Reveal Portrait",
       dedicationNote: !shortCustom && cleanCustom ? cleanCustom : null,
     };
   }
@@ -184,12 +171,11 @@ export function resolveOccasionIntro(
     return {
       headline: wrapShortPhrase(compact, isMobile),
       compactHeadline: compact,
-      piece: "aurora-curtains",
-      fallbackKind: "aurora",
+      artKind: "fireflies",
       colors: ["#34d399", "#38bdf8", "#a7f3d0"],
       glowRgba: "rgba(52, 211, 153, 0.20)",
       sparkleColors: ["#34d399", "#a7f3d0", "#ffffff"],
-      ctaLabel: "Continue to Portrait",
+      ctaLabel: "Reveal Portrait",
       dedicationNote: !shortCustom && cleanCustom ? cleanCustom : null,
     };
   }
@@ -201,12 +187,11 @@ export function resolveOccasionIntro(
   return {
     headline: wrapShortPhrase(compactFallback, isMobile),
     compactHeadline: compactFallback,
-    piece: "aurora-curtains",
-    fallbackKind: "aurora",
-    colors: ["#ffffff", "#d4d4d8", "#a1a1aa"],
+    artKind: "aurora",
+    colors: ["#ffffff", "#d8e0e8", "#94a3b8"],
     glowRgba: "rgba(216, 224, 232, 0.16)",
-    sparkleColors: ["#ffffff", "#d8e0e8", "#a1a1aa"],
-    ctaLabel: "Continue to Portrait",
+    sparkleColors: ["#ffffff", "#d8e0e8", "#94a3b8"],
+    ctaLabel: "Reveal Portrait",
     dedicationNote: !shortCustom && cleanCustom ? cleanCustom : null,
   };
 }
