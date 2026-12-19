@@ -42,6 +42,7 @@ interface LivingAsciiCanvasProps {
   contrast?: number;
   glowEnabled?: boolean;
   paused?: boolean;
+  ariaLabel?: string;
   onGyroStatusChange?: (status: GyroStatus) => void;
   onFirstPaint?: () => void;
 }
@@ -209,6 +210,7 @@ export const LivingAsciiCanvas = forwardRef<
     contrast = 1.0,
     glowEnabled = true,
     paused = false,
+    ariaLabel = "Interactive Living ASCII Portrait",
     onGyroStatusChange,
     onFirstPaint,
   },
@@ -2461,7 +2463,8 @@ export const LivingAsciiCanvas = forwardRef<
   return (
     <canvas
       ref={canvasRef}
-      aria-label="Interactive Living ASCII Portrait"
+      role="img"
+      aria-label={ariaLabel}
       className="fixed inset-0 block h-dvh w-screen touch-none bg-black select-none"
     />
   );
