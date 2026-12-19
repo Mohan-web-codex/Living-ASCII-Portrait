@@ -1199,55 +1199,82 @@ def _preprocess_foreground_clahe(
     face_info: Dict[str, Any],
 ) -> np.ndarray:
     """
-    Apply light bilateral smoothing + gentle 30% CLAHE (clipLimit=1.2, tileGridSize=(8,8))
-    and adaptive foreground percentile normalization (p3..p97, gamma=1.12 with soft highlight knee)
-    plus interior-only subtle detail with zero outer silhouette or border halo.
+    CIE LAB L* + YCrCb face/skin-zone luminance clarity pipeline:
+    - Edge-preserving bilateral filter + feature-weighted adaptive CLAHE
+    - Adaptive filmic shadow-lift curve when R_FACE median < 118 (lifts dark/deep complexions
+      and low-key selfies into rich mid-density ASCII while anchoring true dark creases)
+    - Anti-blowout gamma + soft highlight shoulder on bright complexions (top3_frac ~ 0.04-0.13)
+    - Eroded interior DoG detail (0.0 outer silhouette edge = zero white halo)
     """
     h, w = rgb.shape[:2]
     r_ch = rgb[:, :, 0].astype(np.float32)
     g_ch = rgb[:, :, 1].astype(np.float32)
     b_ch = rgb[:, :, 2].astype(np.float32)
     gray_f = 0.2126 * r_ch + 0.7152 * g_ch + 0.0722 * b_ch
-    gray_u8 = np.clip(gray_f, 0, 255).astype(np.uint8)
 
-    # Light bilateral smoothing preserves eyelashes, brows, lips, glasses, and hair edges
-    bilat_f = cv2.bilateralFilter(gray_u8, 5, 22, 22).astype(np.float32)
-    smooth_base = 0.65 * gray_f + 0.35 * bilat_f
+    # Blend CIE LAB L* (shadow/skin separation) + Rec.709 (balanced highlight curve)
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
+    lab_l = lab[:, :, 0].astype(np.float32)
+    percept_l = 0.40 * lab_l + 0.60 * gray_f
+
+    # Gentle bilateral smoothing keeps skin planes silky while preserving brows, lashes, and lips
+    percept_u8 = np.clip(percept_l, 0, 255).astype(np.uint8)
+    bilat_f = cv2.bilateralFilter(percept_u8, 5, 22, 22).astype(np.float32)
+    smooth_base = 0.62 * percept_l + 0.38 * bilat_f
     smooth_u8 = np.clip(smooth_base, 0, 255).astype(np.uint8)
 
-    # Blend 36% crisp CLAHE + 64% original perceptual luminance so facial planes & features pop cleanly
-    clahe = cv2.createCLAHE(clipLimit=1.45, tileGridSize=(8, 8))
+    fg_sample = fg_mask > 0.58
+    if not np.any(fg_sample):
+        fg_sample = fg_mask > 0.28
+
+    excl_mask_u8 = face_info["excl_mask"]
+    excl_bool = (excl_mask_u8 > 0) & (fg_mask > 0.35)
+    excl_float = (excl_mask_u8 > 0).astype(np.float32)
+
+    # Gently emphasize detected skin pixels inside R_FACE when estimating complexion tone
+    ycrcb = cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb)
+    skin_zone = (
+        excl_bool
+        & (ycrcb[:, :, 1] >= 128)
+        & (ycrcb[:, :, 1] <= 185)
+        & (ycrcb[:, :, 2] >= 70)
+        & (ycrcb[:, :, 2] <= 135)
+    )
+    face_sample = skin_zone if int(np.count_nonzero(skin_zone)) >= 120 else excl_bool
+    if int(np.count_nonzero(face_sample)) < 100:
+        face_sample = fg_sample
+
+    if np.any(face_sample):
+        init_face_vals = smooth_base[face_sample]
+        init_face_p50 = float(np.median(init_face_vals))
+    else:
+        init_face_p50 = 120.0
+    is_dark_face = 8.0 < init_face_p50 < 118.0
+
+    # Adaptive CLAHE: 1.35 on dark faces, 1.15 on brighter faces; 35% in R_FACE, 25% hair/clothes
+    clahe_clip = 1.35 if is_dark_face else 1.15
+    clahe = cv2.createCLAHE(clipLimit=clahe_clip, tileGridSize=(8, 8))
     clahe_f = clahe.apply(smooth_u8).astype(np.float32)
-    fg_var = float(np.std(gray_f[fg_mask > 0.35])) if np.any(fg_mask > 0.35) else float(np.std(gray_f))
-    clahe_strength = 0.36 if fg_var > 10.0 else 0.16
-    lum_base = smooth_base * (1.0 - clahe_strength * fg_mask) + clahe_f * (clahe_strength * fg_mask)
+    fg_var = float(np.std(smooth_base[fg_sample])) if np.any(fg_sample) else float(np.std(smooth_base))
+    var_scale = 1.0 if fg_var > 10.0 else 0.45
+    clahe_w = fg_mask * var_scale * (0.25 + 0.10 * excl_float)
+    lum_base = smooth_base * (1.0 - clahe_w) + clahe_f * clahe_w
 
-    # Lift only severely dark / backlit faces gently without blowing out highlights
-    excl_bool = face_info["excl_mask"] > 0
-    face_med = float(np.median(lum_base[excl_bool])) if np.any(excl_bool) else 120.0
-    if 8.0 < face_med < 85.0:
-        lift_gamma = _clamp(0.84 + (face_med / 85.0) * 0.14, 0.84, 0.98)
-        lum_base = np.where(
-            fg_mask > 0.05,
-            np.clip((np.clip(lum_base, 0.0, 255.0) / 255.0) ** lift_gamma * 255.0, 0.0, 255.0),
-            lum_base,
-        )
-
-    # Feature-aware multi-scale DoG detail strictly inside eroded interior mask (0.0 at outer edge)
-    erode_r = max(4, int(round(w * 0.015)))
+    # Feature-aware multi-scale DoG clarity strictly inside eroded interior mask (0.0 on outer 2-3px edge)
+    erode_r = max(5, int(round(w * 0.016)))
     erode_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (erode_r * 2 + 1, erode_r * 2 + 1))
     fg_interior = cv2.erode((fg_mask > 0.55).astype(np.float32), erode_k, borderType=cv2.BORDER_CONSTANT, borderValue=0)
     fg_interior = cv2.GaussianBlur(fg_interior, (0, 0), max(1.4, w * 0.0038), borderType=cv2.BORDER_CONSTANT)
 
-    detail_w = np.full((h, w), 0.34, dtype=np.float32)
+    detail_w = np.full((h, w), 0.22, dtype=np.float32)
     fbox = face_info["face_box"]
     fx, fy, fw, fh = fbox["x"], fbox["y"], fbox["w"], fbox["h"]
-    # Hair halo strands: 0.68 weight outside immediate face box
+    # Hair halo strands: 0.65 weight outside face box
     hx0 = max(0, int(round(fx - fw * 0.75)))
     hx1 = min(w, int(round(fx + fw * 1.75)))
     hy0 = max(0, int(round(fy - fh * 0.50)))
     hy1 = min(h, int(round(fy + fh * 1.45)))
-    detail_w[hy0:hy1, hx0:hx1] = 0.68
+    detail_w[hy0:hy1, hx0:hx1] = 0.65
     # Core facial landmarks (brows, eyes, nose, lips, glasses rims): 1.00 weight
     lx0 = max(0, int(round(fx + fw * 0.14)))
     lx1 = min(w, int(round(fx + fw * 0.86)))
@@ -1261,35 +1288,50 @@ def _preprocess_foreground_clahe(
     blur_fine = cv2.GaussianBlur(lum_base, (0, 0), max(0.80, w * 0.0020), borderType=cv2.BORDER_CONSTANT)
     blur_mid = cv2.GaussianBlur(lum_base, (0, 0), max(1.85, w * 0.0050), borderType=cv2.BORDER_CONSTANT)
     dog = blur_fine - blur_mid
-    lum_detail = np.clip(lum_base + dog * (0.70 * detail_w), 0.0, 255.0)
+    lum_detail = np.clip(lum_base + dog * (0.68 * detail_w), 0.0, 255.0)
 
-    # Sweet-spot adaptive exposure normalization (p4..p97/p99, adaptive gamma 0.92..1.18, highlight knee >0.82)
-    fg_sample = fg_mask > 0.58
-    if not np.any(fg_sample):
-        fg_sample = fg_mask > 0.28
-    if np.any(fg_sample):
-        active_vals = lum_detail[fg_sample]
-        p4 = float(np.percentile(active_vals, 4.0))
-        p97 = float(np.percentile(active_vals, 97.0))
-        p99 = float(np.percentile(active_vals, 99.0))
-        fg_med = float(np.median(active_vals))
-        shadow_anchor = min(p4 * 0.45, 26.0) if p97 > 160.0 else p4 * 0.80
-        hi_anchor = max(p99, 238.0) if p97 > 175.0 else max(p97, 150.0)
-        span = max(48.0, hi_anchor - shadow_anchor)
+    if np.any(face_sample):
+        face_vals = lum_detail[face_sample]
+        face_p10 = float(np.percentile(face_vals, 10.0))
+        face_p50 = float(np.percentile(face_vals, 50.0))
     else:
-        fg_med, shadow_anchor, span = 120.0, 0.0, 255.0
+        face_p10, face_p50 = 20.0, 120.0
 
-    t = np.clip((lum_detail - shadow_anchor) / span, 0.0, 1.0)
-    # Adaptive gamma: gently brighten underexposed dark portraits (0.94), tame bright high-key photos (1.18)
-    photo_gamma = _clamp(0.94 + ((fg_med - 72.0) / 108.0) * 0.24, 0.94, 1.18)
-    t_g = np.power(t, photo_gamma)
-    # Smooth highlight shoulder above 0.80 so midtones span :..@ and ~4-12% specular highlights reach 8/&/$
-    u_knee = np.clip((t_g - 0.80) / 0.20, 0.0, 1.0)
-    t_out = np.where(
-        t_g > 0.80,
-        0.80 + 0.20 * np.power(u_knee, 1.62),
-        t_g,
-    )
+    if 8.0 < face_p50 < 118.0:
+        # Adaptive filmic shadow-lift for rich/dark complexions & low-key lighting:
+        # lifts dark skin into ~ = + * ! ? # % @ while anchoring true dark creases & pupils near 0
+        dark_s = _clamp((118.0 - face_p50) / 86.0, 0.0, 1.0)
+        fg_p98 = float(np.percentile(lum_detail[fg_sample], 98.5)) if np.any(fg_sample) else 255.0
+        dark_floor = min(face_p10 * 0.42, 16.0)
+        hi_ceil = _clamp(max(fg_p98 * 1.04, 140.0), 140.0, 240.0)
+        span = max(40.0, hi_ceil - dark_floor)
+        u = np.clip((lum_detail - dark_floor) / span, 0.0, 1.0)
+        k_lift = 0.22 + (1.0 - dark_s) * 0.36
+        gamma_dark = _clamp(0.92 - dark_s * 0.18, 0.74, 0.92)
+        u_reinhard = (u * (1.0 + k_lift)) / (u + k_lift)
+        u_gamma = np.power(u, gamma_dark)
+        t_g = 0.56 * u_reinhard + 0.44 * u_gamma
+        u_knee = np.clip((t_g - 0.84) / 0.16, 0.0, 1.0)
+        t_out = np.where(t_g > 0.84, 0.84 + 0.16 * np.power(u_knee, 1.48), t_g)
+    else:
+        if np.any(fg_sample):
+            active_vals = lum_detail[fg_sample]
+            p4 = float(np.percentile(active_vals, 4.0))
+            p97 = float(np.percentile(active_vals, 97.0))
+            p99 = float(np.percentile(active_vals, 99.0))
+            fg_med = float(np.median(active_vals))
+            shadow_anchor = min(p4 * 0.45, 26.0) if p97 > 160.0 else p4 * 0.80
+            hi_anchor = max(p99, 238.0) if p97 > 175.0 else max(p97, 150.0)
+            span = max(48.0, hi_anchor - shadow_anchor)
+        else:
+            fg_med, shadow_anchor, span = 120.0, 0.0, 255.0
+
+        t = np.clip((lum_detail - shadow_anchor) / span, 0.0, 1.0)
+        photo_gamma = _clamp(1.02 + ((max(face_p50, fg_med) - 118.0) / 80.0) * 0.20, 0.98, 1.22)
+        t_g = np.power(t, photo_gamma)
+        u_knee = np.clip((t_g - 0.80) / 0.20, 0.0, 1.0)
+        t_out = np.where(t_g > 0.80, 0.80 + 0.20 * np.power(u_knee, 1.66), t_g)
+
     lum_final = np.clip(t_out * 255.0, 0.0, 255.0)
 
     # Mild bright-background edge de-spill on semi-transparent boundary hair/shoulders
