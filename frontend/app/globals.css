@@ -56,27 +56,12 @@
   }
 }
 
-@keyframes intro-cta-sheen {
-  0% {
-    transform: translateX(-140%) skewX(-18deg);
-  }
-  45%,
-  100% {
-    transform: translateX(240%) skewX(-18deg);
-  }
-}
-
 .intro-sparkle {
   animation: intro-sparkle-float var(--sparkle-dur, 6.5s) ease-in-out var(--sparkle-delay, 0s) infinite;
 }
 
-.intro-cta-sheen {
-  animation: intro-cta-sheen 4.4s cubic-bezier(0.22, 1, 0.36, 1) 0.6s infinite;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .intro-sparkle,
-  .intro-cta-sheen {
+  .intro-sparkle {
     animation: none !important;
   }
 }

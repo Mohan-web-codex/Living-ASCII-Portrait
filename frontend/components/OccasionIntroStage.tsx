@@ -1,9 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Sparkles } from "lucide-react";
 import { ASCIIText } from "@/components/ASCIIText";
 import { AsciiArtPiece } from "@/components/AsciiArtPiece";
+import { FadeContent } from "@/components/FadeContent";
+import ShinyText from "@/components/ShinyText";
+import StarBorder from "@/components/StarBorder";
 import { resolveOccasionIntro } from "@/lib/occasion-intro";
 
 interface OccasionIntroStageProps {
@@ -71,7 +74,6 @@ export function OccasionIntroStage({
   );
   const [rippleKey, setRippleKey] = useState(0);
 
-  const continueBtnRef = useRef<HTMLButtonElement>(null);
   const exitDispatchedRef = useRef(false);
   const dockTimersRef = useRef<number[]>([]);
   const phaseRef = useRef<StagePhase>(phase);
@@ -106,7 +108,7 @@ export function OccasionIntroStage({
   );
 
   const sparkles = useMemo<SparkleSpec[]>(() => {
-    const count = isMobile ? 16 : 28;
+    const count = isMobile ? 14 : 24;
     return Array.from({ length: count }, (_, idx) => ({
       id: idx,
       leftPct: 6 + pseudo01(idx * 3.7 + 1.1) * 88,
@@ -119,6 +121,13 @@ export function OccasionIntroStage({
       sizePx: 10 + Math.floor(pseudo01(idx * 4.3) * 5),
     }));
   }, [isMobile]);
+
+  const focusRevealButton = useCallback(() => {
+    const btn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="reveal-portrait-btn"]',
+    );
+    btn?.focus({ preventScroll: true });
+  }, []);
 
   const clearScheduledTimers = useCallback(() => {
     for (const id of dockTimersRef.current) {
@@ -142,36 +151,32 @@ export function OccasionIntroStage({
 
     const tArt = window.setTimeout(() => {
       setArtVisible(true);
-    }, 120);
+    }, 100);
     const tCta = window.setTimeout(() => {
       setCtaVisible(true);
-      window.setTimeout(() => {
-        continueBtnRef.current?.focus({ preventScroll: true });
-      }, 60);
+      window.setTimeout(focusRevealButton, 70);
     }, 380);
     dockTimersRef.current.push(tArt, tCta);
-  }, [clearScheduledTimers, reducedMotion]);
+  }, [clearScheduledTimers, focusRevealButton, reducedMotion]);
 
-  // Orchestrate Phase A -> Phase B -> Phase C cleanly on mount
+  // Phase A runs ~2.55s hero window (top-to-bottom WebGL2 drop + shimmer), then docks smoothly
   useEffect(() => {
     if (!active) return;
 
     if (reducedMotion) {
-      const tFocus = window.setTimeout(() => {
-        continueBtnRef.current?.focus({ preventScroll: true });
-      }, 60);
+      const tFocus = window.setTimeout(focusRevealButton, 60);
       return () => window.clearTimeout(tFocus);
     }
 
     const tDock = window.setTimeout(() => {
       enterDockSequence();
-    }, 2050);
+    }, 2550);
 
     return () => {
       window.clearTimeout(tDock);
       clearScheduledTimers();
     };
-  }, [active, clearScheduledTimers, enterDockSequence, reducedMotion]);
+  }, [active, clearScheduledTimers, enterDockSequence, focusRevealButton, reducedMotion]);
 
   const handleContinue = useCallback(() => {
     if (exitDispatchedRef.current) return;
@@ -186,8 +191,8 @@ export function OccasionIntroStage({
     setRippleKey((k) => k + 1);
     setPhase("exiting");
 
-    const revealDelay = reducedMotion ? 20 : 180;
-    const doneDelay = reducedMotion ? 160 : 540;
+    const revealDelay = reducedMotion ? 20 : 160;
+    const doneDelay = reducedMotion ? 160 : 520;
 
     const tRev = window.setTimeout(() => {
       onRevealRef.current();
@@ -220,15 +225,14 @@ export function OccasionIntroStage({
   const isDocked = phase === "docked";
   const isExiting = phase === "exiting";
 
-  // Smooth GPU-accelerated position/scale choreography for <ASCIIText />
   let headerTransform: string;
   let headerOpacity = 1;
   if (phase === "phaseA") {
     headerTransform = "translate3d(-50%, calc(46dvh - 50%), 0) scale(1)";
   } else if (isDocked) {
     headerTransform = isMobile
-      ? "translate3d(-50%, max(-6px, calc(env(safe-area-inset-top) - 6px)), 0) scale(0.47)"
-      : "translate3d(-50%, max(-14px, calc(env(safe-area-inset-top) - 12px)), 0) scale(0.44)";
+      ? "translate3d(-50%, max(-6px, calc(env(safe-area-inset-top) - 6px)), 0) scale(0.46)"
+      : "translate3d(-50%, max(-14px, calc(env(safe-area-inset-top) - 12px)), 0) scale(0.42)";
   } else {
     headerTransform = isMobile
       ? "translate3d(-50%, -44px, 0) scale(0.34)"
@@ -281,7 +285,7 @@ export function OccasionIntroStage({
                   top: `${sp.topPct}%`,
                   color: config.sparkleColors[sp.colorIdx],
                   fontSize: `${sp.sizePx}px`,
-                  opacity: 0.45,
+                  opacity: 0.42,
                   "--sparkle-dur": `${sp.dur.toFixed(2)}s`,
                   "--sparkle-delay": `${sp.delay.toFixed(2)}s`,
                   "--sparkle-dx": `${sp.dx.toFixed(1)}px`,
@@ -294,7 +298,7 @@ export function OccasionIntroStage({
         </div>
       )}
 
-      {/* Choreographed live WebGL2 <ASCIIText /> — smoothly cascades top-to-bottom then docks to top header */}
+      {/* Choreographed live WebGL2 <ASCIIText /> — cascades top-to-bottom for ~2.5s then docks cleanly to top bar */}
       <div
         data-testid="intro-headline-wrapper"
         data-docked={isDocked ? "true" : "false"}
@@ -304,7 +308,7 @@ export function OccasionIntroStage({
           opacity: headerOpacity,
           transition: reducedMotion
             ? "opacity 180ms ease-out"
-            : "transform 820ms cubic-bezier(0.22, 1, 0.36, 1), opacity 460ms ease-out",
+            : "transform 780ms cubic-bezier(0.22, 1, 0.36, 1), opacity 460ms ease-out",
         }}
         className={`fixed top-0 left-1/2 z-30 h-[min(36dvh,260px)] w-[min(92vw,420px)] sm:h-[min(42dvh,360px)] sm:w-[min(90vw,860px)] ${
           isDocked || isExiting ? "pointer-events-none" : ""
@@ -331,10 +335,10 @@ export function OccasionIntroStage({
         />
       </div>
 
-      {/* Subtle top hairline divider fading in beneath docked ASCII header */}
+      {/* Subtle top hairline border beneath docked ASCII header */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none fixed inset-x-0 top-[92px] z-20 h-px bg-gradient-to-r from-transparent via-white/14 to-transparent transition-opacity duration-700 sm:top-[98px] ${
+        className={`pointer-events-none fixed inset-x-0 top-[84px] z-20 h-px bg-gradient-to-r from-transparent via-white/12 to-transparent transition-opacity duration-700 sm:top-[96px] ${
           isDocked ? "opacity-100" : "opacity-0"
         }`}
       />
@@ -357,23 +361,14 @@ export function OccasionIntroStage({
         )}
       </div>
 
-      {/* Phase B/C Animated Centerpiece (<ascii-art> / local animated fallback) + Centered CTA */}
-      <div className="relative z-20 flex h-full w-full flex-col items-center justify-center px-3 pt-[94px] pb-[72px] sm:px-6 sm:pt-[100px] sm:pb-[84px]">
+      {/* Phase B/C/D Clean Stacked Stage: Top Dock -> Unobstructed Art -> Dedication -> Reveal Portrait CTA */}
+      <div className="relative z-20 flex h-dvh w-full flex-col items-center justify-center gap-3 px-3 pt-[86px] pb-[max(1.1rem,env(safe-area-inset-bottom))] sm:gap-4 sm:px-6 sm:pt-[98px]">
+        {/* Unobstructed Animated Occasion Art wrapped in FadeContent */}
         <div
-          style={{
-            transition: reducedMotion
-              ? "opacity 180ms ease-out"
-              : "opacity 680ms cubic-bezier(0.16, 1, 0.3, 1), transform 680ms cubic-bezier(0.16, 1, 0.3, 1)",
-          }}
-          className={`relative flex items-center justify-center ${
-            isExiting
-              ? "scale-[1.06] opacity-0"
-              : artVisible
-                ? "translate-y-0 scale-100 opacity-100"
-                : "translate-y-4 scale-[0.92] opacity-0"
+          className={`relative flex items-center justify-center transition-all duration-500 ease-out ${
+            isExiting ? "scale-[1.05] opacity-0" : "opacity-100"
           }`}
         >
-          {/* Subtle celebratory halo directly behind cake/art */}
           <div
             aria-hidden="true"
             style={{
@@ -382,73 +377,108 @@ export function OccasionIntroStage({
             className="pointer-events-none absolute inset-4 rounded-full blur-2xl"
           />
 
-          <AsciiArtPiece
-            piece={config.piece}
-            fallbackKind={config.fallbackKind}
-            accentColor={config.colors[0]}
-            secondaryColor={config.colors[2]}
-            reducedMotion={reducedMotion}
-          />
-
-          {/* Phase C: Unmistakable High-Contrast CTA Centered Over the Middle of the Art */}
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-4">
-            <button
-              ref={continueBtnRef}
-              type="button"
-              data-testid="continue-to-portrait-btn"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleContinue();
-              }}
-              tabIndex={ctaVisible ? 0 : -1}
-              aria-hidden={!ctaVisible}
-              style={{
-                transition: reducedMotion
-                  ? "opacity 140ms ease-out"
-                  : "opacity 380ms cubic-bezier(0.16, 1, 0.3, 1), transform 380ms cubic-bezier(0.16, 1, 0.3, 1), border-color 220ms ease, background-color 220ms ease",
-              }}
-              className={`group relative inline-flex min-h-[48px] items-center justify-center gap-2.5 overflow-hidden rounded-full border border-white/55 bg-black/86 px-6 py-3 text-sm font-medium tracking-wide text-white shadow-[0_0_32px_rgba(0,0,0,0.98),0_0_24px_rgba(255,255,255,0.2)] backdrop-blur-md hover:scale-[1.03] hover:border-white/90 hover:bg-black/94 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:px-7 sm:text-base ${
-                ctaVisible && !isExiting
-                  ? "pointer-events-auto scale-100 cursor-pointer opacity-100"
-                  : "pointer-events-none scale-[0.88] opacity-0"
-              }`}
+          {artVisible ? (
+            <FadeContent
+              blur={true}
+              duration={650}
+              initialScale={0.94}
+              initialY={14}
             >
-              <span
-                aria-hidden="true"
-                className="intro-cta-sheen pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/15 to-transparent"
+              <AsciiArtPiece
+                kind={config.artKind}
+                accentColor={config.colors[0]}
+                secondaryColor={config.colors[2]}
+                reducedMotion={reducedMotion}
               />
-              <span className="relative z-10">{config.ctaLabel}</span>
-              <ArrowRight
-                aria-hidden="true"
-                className="relative z-10 h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5"
-              />
-            </button>
-          </div>
+            </FadeContent>
+          ) : (
+            <div
+              aria-hidden="true"
+              className="h-[clamp(205px,39dvh,295px)] w-[min(92vw,700px)] sm:h-[clamp(255px,44dvh,360px)]"
+            />
+          )}
+        </div>
+
+        {/* Dedication Badge + Optional Long Custom Note cleanly below centerpiece */}
+        <div
+          className={`flex flex-col items-center gap-1 px-4 text-center transition-all duration-500 ${
+            isDocked && artVisible && !isExiting
+              ? "translate-y-0 opacity-100"
+              : "translate-y-2 opacity-0"
+          }`}
+        >
+          <p className="max-w-[88vw] truncate font-mono text-xs tracking-wider text-neutral-300 sm:text-sm">
+            For <span className="font-medium text-white">{recipientName}</span>
+          </p>
+          {config.dedicationNote && (
+            <p className="max-w-md font-sans text-xs leading-snug text-neutral-400">
+              &ldquo;{config.dedicationNote}&rdquo;
+            </p>
+          )}
+        </div>
+
+        {/* StarBorder + ShinyText "Reveal Portrait ->" CTA placed strictly BELOW the cake/art */}
+        <div
+          style={{
+            transition: reducedMotion
+              ? "opacity 160ms ease-out"
+              : "opacity 420ms cubic-bezier(0.16, 1, 0.3, 1), transform 420ms cubic-bezier(0.16, 1, 0.3, 1)",
+          }}
+          className={`flex flex-col items-center gap-2 ${
+            ctaVisible && !isExiting
+              ? "pointer-events-auto translate-y-0 scale-100 opacity-100"
+              : "pointer-events-none translate-y-2 scale-[0.95] opacity-0"
+          }`}
+        >
+          <StarBorder
+            as="button"
+            type="button"
+            data-testid="reveal-portrait-btn"
+            aria-label="Reveal Living ASCII Portrait"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleContinue();
+            }}
+            tabIndex={ctaVisible ? 0 : -1}
+            aria-hidden={!ctaVisible}
+            color={config.colors[0]}
+            trailColor={config.colors[2]}
+            radius={999}
+            thickness={1.5}
+            stars={2}
+            glow={0.85}
+            sparkle={!reducedMotion}
+            hover="brighten"
+            backgroundColor="rgba(255, 255, 255, 0.06)"
+            borderColor="rgba(255, 255, 255, 0.34)"
+            className="group min-h-[48px] px-7 py-3 text-sm font-medium tracking-wide backdrop-blur-md transition-transform duration-200 hover:scale-[1.03] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:px-8 sm:text-base"
+          >
+            <Sparkles
+              aria-hidden="true"
+              className="h-4 w-4 text-white/85 transition-transform duration-300 group-hover:rotate-12"
+            />
+            <ShinyText
+              text={config.ctaLabel}
+              color="#e5e7eb"
+              shineColor="#ffffff"
+              speed={2.2}
+              glow={0.28}
+              disabled={reducedMotion}
+              className="font-medium tracking-wide"
+            />
+            <ArrowRight
+              aria-hidden="true"
+              className="h-4 w-4 text-white transition-transform duration-200 group-hover:translate-x-0.5"
+            />
+          </StarBorder>
+
+          {!reducedMotion && (
+            <p className="hidden font-mono text-[10px] tracking-widest text-neutral-500 uppercase sm:block">
+              Press Enter or Space to reveal
+            </p>
+          )}
         </div>
       </div>
-
-      {/* Bottom safe-area recipient badge, optional long custom note, and desktop Enter/Space hint */}
-      <footer
-        className={`pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col items-center gap-1.5 px-4 pb-[max(1.1rem,env(safe-area-inset-bottom))] text-center transition-all duration-500 ${
-          isDocked && ctaVisible && !isExiting
-            ? "translate-y-0 opacity-100"
-            : "translate-y-2 opacity-0"
-        }`}
-      >
-        <p className="max-w-[88vw] truncate font-mono text-xs tracking-wider text-neutral-300">
-          For <span className="font-medium text-white">{recipientName}</span>
-        </p>
-        {config.dedicationNote && (
-          <p className="max-w-md font-sans text-xs leading-snug text-neutral-400">
-            &ldquo;{config.dedicationNote}&rdquo;
-          </p>
-        )}
-        {!reducedMotion && (
-          <p className="hidden font-mono text-[10px] tracking-widest text-neutral-500 uppercase sm:block">
-            Press Enter or Space to continue
-          </p>
-        )}
-      </footer>
     </section>
   );
 }
