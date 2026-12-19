@@ -13,6 +13,7 @@ import {
   AsciiConversionLoader,
   type LoaderPhase,
 } from "@/components/AsciiConversionLoader";
+import { warmupAsciiMagic } from "@/components/AsciiArtPiece";
 import { optimizeImageForUpload } from "@/lib/image-optimize";
 import type { PortraitRecord, PortraitUploadPayload } from "@/types/portrait";
 
@@ -113,6 +114,7 @@ export function PortraitTransitionProvider({
       cleanupTimers();
       revokeLoaderPreview();
       abortRef.current?.abort();
+      warmupAsciiMagic();
     };
   }, [cleanupTimers, revokeLoaderPreview]);
 
@@ -246,6 +248,7 @@ export function PortraitTransitionProvider({
       cleanupTimers();
       revokeLoaderPreview();
       abortRef.current?.abort();
+      warmupAsciiMagic();
 
       const ownedPreviewUrl = URL.createObjectURL(payload.file);
       loaderPreviewUrlRef.current = ownedPreviewUrl;
