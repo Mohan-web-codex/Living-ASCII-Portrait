@@ -96,6 +96,12 @@ export async function optimizeImageForUpload(file: File): Promise<File> {
     const hasAlpha = isAlphaCandidate ? detectCanvasAlpha(src, srcW, srcH) : false;
 
     const maxSide = Math.max(srcW, srcH);
+    const isPng = mime === "image/png" || ext === "png";
+    // Pass small PNG cutouts (<=1024px, <=500KB) straight through untouched so alpha transparency stays 100% crisp
+    if (isPng && hasAlpha && maxSide <= MAX_DIMENSION && file.size <= 500_000) {
+      return file;
+    }
+
     const needsResize = maxSide > MAX_DIMENSION;
     const needsCompress = file.size > MAX_PASSTHROUGH_BYTES;
 

@@ -154,7 +154,11 @@ export function UploadStudio() {
     };
 
     startConversion(payload, previewUrl, (message) => {
-      setSubmitError(message);
+      const safeMsg =
+        /<!doctype|<html/i.test(message)
+          ? "Server is waking up — please tap Convert again."
+          : message;
+      setSubmitError(safeMsg);
     });
   };
 
@@ -405,6 +409,10 @@ export function UploadStudio() {
         >
           <span>Convert to Living ASCII →</span>
         </button>
+
+        <p className="-mt-1 text-center font-mono text-[10.5px] leading-snug text-neutral-500 dark:text-neutral-500">
+          Photos are processed temporarily &amp; deleted immediately · Your ASCII link stays permanent
+        </p>
       </form>
     </section>
   );
