@@ -616,3 +616,86 @@ def test_reupload_same_image_fresh_slugs_and_gzip_transfer(client: TestClient) -
     wire_bytes = int(gz_res.headers.get("content-length", "0"))
     print(f"[gzip] slug={s1} wire_bytes={wire_bytes}")
     assert 100 < wire_bytes < 60_000
+
+
+def test_pre_cutout_black_background_fast_path(client: TestClient) -> None:
+    """Already-isolated 512x512 black-bg portrait (like mohan.png) must take fast-path (<1.5s) cleanly."""
+    import time
+
+    w, h = 512, 512
+    img = Image.new("RGB", (w, h), (0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    # Centered subject with hair, shaded face, eyes, mouth, and shoulders on pure #000000
+    draw.ellipse([w * 0.25, h * 0.12, w * 0.75, h * 0.64], fill=(58, 56, 54))
+    draw.ellipse([w * 0.32, h * 0.18, w * 0.68, h * 0.56], fill=(192, 182, 174))
+    draw.ellipse([w * 0.36, h * 0.31, w * 0.45, h * 0.35], fill=(238, 238, 240))
+    draw.ellipse([w * 0.39, h * 0.315, w * 0.42, h * 0.345], fill=(18, 18, 22))
+    draw.ellipse([w * 0.55, h * 0.31, w * 0.64, h * 0.35], fill=(238, 238, 240))
+    draw.ellipse([w * 0.58, h * 0.315, w * 0.61, h * 0.345], fill=(18, 18, 22))
+    draw.polygon(
+        [(w * 0.20, h * 0.98), (w * 0.30, h * 0.62), (w * 0.70, h * 0.62), (w * 0.80, h * 0.98)],
+        fill=(136, 140, 148),
+    )
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    t0 = time.perf_counter()
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("mohan.png", buf.getvalue(), "image/png")},
+        data={"recipientName": "Mohan", "occasion": "Birthday"},
+    )
+    elapsed_s = time.perf_counter() - t0
+    print(f"[fast-cutout black] elapsed={elapsed_s*1000:.1f}ms status={res.status_code}")
+    assert res.status_code == 201, res.text
+    assert elapsed_s < 1.5, f"Black cutout took too long: {elapsed_s:.2f}s"
+
+    pdata = res.json()["portraitData"]
+    assert pdata["visionEngine"] == "fast-cutout"
+    assert len(pdata["cells"]) > 800
+    cols, rows = pdata["cols"], pdata["rows"]
+    # Outer top corners must have zero leaked background cells
+    leaked = [
+        c for c in pdata["cells"]
+        if (c[0] < cols * 0.12 or c[0] > cols * 0.88) and c[1] < rows * 0.15
+    ]
+    assert len(leaked) == 0, f"Black cutout leaked background cells: {len(leaked)}"
+
+
+def test_transparent_rgba_cutout_fast_path(client: TestClient) -> None:
+    """RGBA cutout (>=10% alpha < 32) must skip MediaPipe/GrabCut cleanly without errors."""
+    import time
+
+    w, h = 512, 512
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([w * 0.25, h * 0.12, w * 0.75, h * 0.64], fill=(64, 62, 60, 255))
+    draw.ellipse([w * 0.32, h * 0.18, w * 0.68, h * 0.56], fill=(196, 188, 180, 255))
+    draw.ellipse([w * 0.36, h * 0.31, w * 0.45, h * 0.35], fill=(238, 238, 240, 255))
+    draw.ellipse([w * 0.39, h * 0.315, w * 0.42, h * 0.345], fill=(18, 18, 22, 255))
+    draw.ellipse([w * 0.55, h * 0.31, w * 0.64, h * 0.35], fill=(238, 238, 240, 255))
+    draw.ellipse([w * 0.58, h * 0.315, w * 0.61, h * 0.345], fill=(18, 18, 22, 255))
+    draw.polygon(
+        [(w * 0.20, h * 0.98), (w * 0.30, h * 0.62), (w * 0.70, h * 0.62), (w * 0.80, h * 0.98)],
+        fill=(145, 148, 156, 255),
+    )
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    t0 = time.perf_counter()
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("mohan_rgba.png", buf.getvalue(), "image/png")},
+        data={"recipientName": "Mohan", "occasion": "Gift"},
+    )
+    elapsed_s = time.perf_counter() - t0
+    print(f"[fast-cutout rgba] elapsed={elapsed_s*1000:.1f}ms status={res.status_code}")
+    assert res.status_code == 201, res.text
+    assert elapsed_s < 1.5, f"RGBA cutout took too long: {elapsed_s:.2f}s"
+
+    pdata = res.json()["portraitData"]
+    assert pdata["visionEngine"] == "fast-cutout"
+    assert len(pdata["cells"]) > 800
+    assert 0.05 <= pdata["fgCoverage"] <= 0.85

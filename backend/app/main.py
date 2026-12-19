@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import os
 
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
@@ -114,6 +115,9 @@ async def create_portrait(
         portrait_data = await run_in_threadpool(convert_image_to_ascii, raw_bytes)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        raw_bytes = b""
+        gc.collect()
 
     return await run_in_threadpool(
         storage.create_portrait,
