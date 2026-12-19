@@ -784,3 +784,75 @@ def test_expanded_occasions_roundtrip(client: TestClient, occasion: str) -> None
     )
     assert res.status_code == 201, res.text
     assert res.json()["occasion"] == occasion
+
+
+def test_dark_skin_portrait_clarity(client: TestClient) -> None:
+    """
+    Rich/dark complexions RGB(82,54,40) with darker brows/eyes/lips RGB(26,18,14) and subtle
+    cheek/nose speculars RGB(115,82,64) must lift into readable mid-density ASCII while keeping
+    creases clearly darker than surrounding skin and preventing highlight blowout.
+    """
+    w, h = 420, 480
+    img = Image.new("RGB", (w, h), (16, 18, 22))
+    draw = ImageDraw.Draw(img)
+    # Dark coily hair & silhouette
+    draw.ellipse([w * 0.23, h * 0.10, w * 0.77, h * 0.64], fill=(22, 18, 16))
+    # Rich dark-skin face base RGB(82, 54, 40)
+    draw.ellipse([w * 0.30, h * 0.17, w * 0.70, h * 0.59], fill=(82, 54, 40))
+    # Subtle forehead, nose bridge & cheekbone speculars RGB(115, 82, 64)
+    draw.ellipse([w * 0.41, h * 0.21, w * 0.59, h * 0.27], fill=(115, 82, 64))
+    draw.ellipse([w * 0.34, h * 0.39, w * 0.43, h * 0.46], fill=(115, 82, 64))
+    draw.ellipse([w * 0.57, h * 0.39, w * 0.66, h * 0.46], fill=(115, 82, 64))
+    draw.rectangle([w * 0.47, h * 0.31, w * 0.53, h * 0.44], fill=(115, 82, 64))
+    # Darker eyebrows & lip parting crease RGB(26, 18, 14)
+    draw.line([(w * 0.35, h * 0.29), (w * 0.45, h * 0.285)], fill=(26, 18, 14), width=5)
+    draw.line([(w * 0.55, h * 0.285), (w * 0.65, h * 0.29)], fill=(26, 18, 14), width=5)
+    draw.line([(w * 0.42, h * 0.50), (w * 0.58, h * 0.50)], fill=(26, 18, 14), width=5)
+    # Eyes with crisp catchlight/sclera + dark iris RGB(26, 18, 14)
+    draw.ellipse([w * 0.36, h * 0.325, w * 0.45, h * 0.365], fill=(228, 224, 218))
+    draw.ellipse([w * 0.39, h * 0.33, w * 0.425, h * 0.36], fill=(26, 18, 14))
+    draw.ellipse([w * 0.55, h * 0.325, w * 0.64, h * 0.365], fill=(228, 224, 218))
+    draw.ellipse([w * 0.575, h * 0.33, w * 0.61, h * 0.36], fill=(26, 18, 14))
+    # Light collared shirt below neck (tests white clothing does not crush dark skin!)
+    draw.polygon(
+        [(w * 0.20, h), (w * 0.31, h * 0.62), (w * 0.69, h * 0.62), (w * 0.80, h)],
+        fill=(198, 200, 206),
+    )
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("dark_skin_portrait.png", buf.getvalue(), "image/png")},
+        data={"recipientName": "Zara", "occasion": "Birthday"},
+    )
+    assert res.status_code == 201, res.text
+    pdata = res.json()["portraitData"]
+    cells = pdata["cells"]
+    cols, rows = pdata["cols"], pdata["rows"]
+    indices = [c[2] for c in cells]
+    top3_frac = sum(1 for i in indices if i >= len(RAMP) - 3) / max(1, len(indices))
+
+    face_cells = [c for c in cells if c[4] == 2]
+    assert len(face_cells) > 400
+    face_mean_idx = float(np.mean([c[2] for c in face_cells]))
+
+    # Compare lifted mid-cheek skin band vs brow/lip crease band
+    skin_vals = [
+        c[2]
+        for c in face_cells
+        if (0.37 <= c[1] / rows <= 0.45) and (0.34 <= c[0] / cols <= 0.46 or 0.54 <= c[0] / cols <= 0.66)
+    ]
+    brow_vals = [
+        c[2]
+        for c in face_cells
+        if (0.27 <= c[1] / rows <= 0.31) and (0.35 <= c[0] / cols <= 0.45 or 0.55 <= c[0] / cols <= 0.65)
+    ]
+    skin_mean = float(np.mean(skin_vals)) if skin_vals else face_mean_idx
+    crease_min = float(np.percentile(brow_vals, 25)) if brow_vals else float(np.percentile([c[2] for c in face_cells], 10))
+    print(
+        f"[dark-skin] face_mean_idx={face_mean_idx:.2f} skin={skin_mean:.2f} crease={crease_min:.2f} top3_frac={top3_frac:.3f}"
+    )
+    assert face_mean_idx >= 5.0, f"Dark skin crushed too dark: face_mean_idx={face_mean_idx:.2f}"
+    assert skin_mean - crease_min >= 2.0, f"Dark creases lost contrast: skin={skin_mean:.2f}, crease={crease_min:.2f}"
+    assert top3_frac <= 0.16, f"Highlight blowout on dark-skin portrait: top3_frac={top3_frac:.3f}"
