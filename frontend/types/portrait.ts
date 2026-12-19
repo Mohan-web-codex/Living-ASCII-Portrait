@@ -1,10 +1,14 @@
 export const OCCASION_OPTIONS = [
   "Birthday",
+  "Love You",
+  "Anniversary",
+  "Congratulations",
+  "Thank You",
+  "Diwali",
+  "New Year",
   "Proposal",
   "Gift",
-  "Anniversary",
   "Love Note",
-  "Thank You",
   "Just For You",
   "Custom",
 ] as const;
