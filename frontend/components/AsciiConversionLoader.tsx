@@ -83,11 +83,13 @@ export function AsciiConversionLoader({
   const bandText =
     progress >= 99.5 || isCompleting || isDoneStage
       ? "READY"
-      : elapsedMs < 900
+      : elapsedMs < 550
         ? "PREPARING"
-        : elapsedMs < 2200
-          ? "MAPPING"
-          : "ENCODING";
+        : elapsedMs < 1400
+          ? "ISOLATING"
+          : elapsedMs < 2600
+            ? "MAPPING"
+            : "ENCODING";
 
   let caption = "Preparing image";
   let showPulsingEllipsis = false;
@@ -96,10 +98,12 @@ export function AsciiConversionLoader({
   } else if (elapsedMs >= 4000) {
     caption = "Finalizing";
     showPulsingEllipsis = true;
-  } else if (elapsedMs >= 2200) {
+  } else if (elapsedMs >= 2600) {
     caption = "Encoding ASCII";
-  } else if (elapsedMs >= 900) {
-    caption = "Mapping features";
+  } else if (elapsedMs >= 1400) {
+    caption = "Mapping eyes & hair";
+  } else if (elapsedMs >= 550) {
+    caption = "Isolating person";
   }
 
   // Smoothly fade & scale down stage right before/during radial block reveal while black tiles stay solid behind

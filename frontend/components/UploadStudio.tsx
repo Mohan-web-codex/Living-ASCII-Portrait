@@ -137,7 +137,10 @@ export function UploadStudio() {
     const input = document.getElementById(
       "file-upload-handle",
     ) as HTMLInputElement | null;
-    input?.click();
+    if (input) {
+      input.value = "";
+      input.click();
+    }
   };
 
   const handleNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
