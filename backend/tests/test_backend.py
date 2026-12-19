@@ -57,6 +57,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from app.storage import PortraitStorage
 
     main_mod.storage = PortraitStorage(database_url=None, sqlite_path=db_file)
+    main_mod.rate_limiter.reset()
     with TestClient(main_mod.app) as test_client:
         yield test_client
 
@@ -699,3 +700,39 @@ def test_transparent_rgba_cutout_fast_path(client: TestClient) -> None:
     assert pdata["visionEngine"] == "fast-cutout"
     assert len(pdata["cells"]) > 800
     assert 0.05 <= pdata["fgCoverage"] <= 0.85
+
+
+def test_security_headers_12mb_limit_and_rate_limiter(client: TestClient) -> None:
+    """Verify security headers, 12MB upload cap (413), and per-IP 12/min rate limit (429)."""
+    h_res = client.get("/api/health")
+    assert h_res.headers.get("x-content-type-options") == "nosniff"
+    assert h_res.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+
+    oversized = b"\x89PNG\r\n\x1a\n" + b"\x00" * (12 * 1024 * 1024 + 16)
+    r_big = client.post(
+        "/api/portraits",
+        files={"file": ("huge.png", oversized, "image/png")},
+        data={"recipientName": "BigFile", "occasion": "Gift"},
+        headers={"X-Forwarded-For": "203.0.113.99"},
+    )
+    assert r_big.status_code == 413
+
+    # Note: the 413 request above counted as 1 hit against 203.0.113.99; next 11 hit empty-file 400
+    # and the 13th must return clean JSON 429.
+    for _ in range(11):
+        r_hit = client.post(
+            "/api/portraits",
+            files={"file": ("empty.png", b"", "image/png")},
+            data={"recipientName": "RateCheck", "occasion": "Gift"},
+            headers={"X-Forwarded-For": "203.0.113.99"},
+        )
+        assert r_hit.status_code == 400
+
+    r_limited = client.post(
+        "/api/portraits",
+        files={"file": ("empty.png", b"", "image/png")},
+        data={"recipientName": "RateCheck", "occasion": "Gift"},
+        headers={"X-Forwarded-For": "203.0.113.99"},
+    )
+    assert r_limited.status_code == 429
+    assert "Too many" in r_limited.json()["detail"]

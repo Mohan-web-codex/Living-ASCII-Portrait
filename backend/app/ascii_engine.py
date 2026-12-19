@@ -16,6 +16,9 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
+# Guard against decompression bombs on Render Free 512MB RAM
+Image.MAX_IMAGE_PIXELS = 25_000_000
+
 try:
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision as mp_vision
@@ -272,6 +275,10 @@ def _decode_rgb(image_bytes: bytes) -> Tuple[np.ndarray, int, int, Optional[np.n
     alpha_arr: Optional[np.ndarray] = None
     is_alpha_cutout = False
     try:
+        # Validate header signature cheaply before full raster allocation
+        with Image.open(io.BytesIO(image_bytes)) as probe:
+            probe.verify()
+
         with Image.open(io.BytesIO(image_bytes)) as opened:
             opened.load()
             if getattr(opened, "is_animated", False):
@@ -303,6 +310,8 @@ def _decode_rgb(image_bytes: bytes) -> Tuple[np.ndarray, int, int, Optional[np.n
                         alpha_arr = alpha_ch
             else:
                 rgb = img.convert("RGB")
+    except Image.DecompressionBombError as exc:
+        raise ValueError("Image resolution exceeds safety limit (25 MP).") from exc
     except Exception as exc:
         raise ValueError("Unable to decode image file.") from exc
 

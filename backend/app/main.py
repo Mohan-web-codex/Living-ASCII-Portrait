@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import gc
 import os
+import threading
+import time
+from collections import deque
 
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
@@ -11,7 +14,7 @@ from typing import Any, Optional
 
 import numpy as np
 import PIL
-from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.concurrency import run_in_threadpool
@@ -25,9 +28,80 @@ from .schemas import (
 )
 from .storage import PortraitStorage
 
-MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB safety limit
+MAX_UPLOAD_BYTES = 12 * 1024 * 1024  # 12 MB safety limit
+RATE_LIMIT_PER_MIN = 12
+RATE_LIMIT_PER_HOUR = 60
+
+
+class SlidingWindowRateLimiter:
+    """Thread-safe in-memory per-IP sliding window limiter (12/min, 60/hr)."""
+
+    def __init__(self, per_minute: int = RATE_LIMIT_PER_MIN, per_hour: int = RATE_LIMIT_PER_HOUR) -> None:
+        self.per_minute = per_minute
+        self.per_hour = per_hour
+        self._lock = threading.Lock()
+        self._hits: dict[str, deque[float]] = {}
+        self._last_prune = time.monotonic()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
+            self._last_prune = time.monotonic()
+
+    def check(self, client_ip: str) -> bool:
+        enabled = os.environ.get("RATE_LIMIT_ENABLED", "true").strip().lower() not in (
+            "0",
+            "false",
+            "off",
+        )
+        if not enabled:
+            return True
+
+        now = time.monotonic()
+        hour_ago = now - 3600.0
+        min_ago = now - 60.0
+
+        with self._lock:
+            # Periodic pruning avoids unbounded dict growth over long uptimes
+            if now - self._last_prune > 300.0:
+                stale_keys = [k for k, dq in self._hits.items() if not dq or dq[-1] < hour_ago]
+                for k in stale_keys:
+                    del self._hits[k]
+                self._last_prune = now
+
+            dq = self._hits.setdefault(client_ip, deque())
+            while dq and dq[0] < hour_ago:
+                dq.popleft()
+
+            if len(dq) >= self.per_hour:
+                return False
+
+            recent_min = 0
+            for ts in reversed(dq):
+                if ts >= min_ago:
+                    recent_min += 1
+                else:
+                    break
+            if recent_min >= self.per_minute:
+                return False
+
+            dq.append(now)
+            return True
+
+
+def _extract_client_ip(request: Request) -> str:
+    forwarded = (request.headers.get("x-forwarded-for") or "").strip()
+    if forwarded:
+        first_ip = forwarded.split(",", 1)[0].strip()
+        if first_ip:
+            return first_ip[:64]
+    if request.client and request.client.host:
+        return request.client.host[:64]
+    return "unknown"
+
 
 storage = PortraitStorage()
+rate_limiter = SlidingWindowRateLimiter()
 
 
 @asynccontextmanager
@@ -48,21 +122,32 @@ app = FastAPI(
 
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
-cors_origins = [
-    origin.strip()
-    for origin in os.environ.get(
-        "CORS_ORIGINS", "http://localhost:3000,http://localhost:3100,http://127.0.0.1:3000,http://127.0.0.1:3100"
-    ).split(",")
-    if origin.strip()
-]
+_raw_origins = (
+    os.environ.get("ALLOWED_ORIGINS")
+    or os.environ.get("CORS_ORIGINS")
+    or ""
+).strip()
+cors_origins = (
+    [origin.strip() for origin in _raw_origins.split(",") if origin.strip()]
+    if _raw_origins
+    else ["*"]
+)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
-    allow_credentials=True,
+    allow_credentials=("*" not in cors_origins),
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
 
 
 @app.get("/")
@@ -85,6 +170,7 @@ def health_check(response: Response) -> HealthResponse:
 
 @app.post("/api/portraits", response_model=PortraitResponse, status_code=201)
 async def create_portrait(
+    request: Request,
     response: Response,
     file: UploadFile = File(...),
     recipientName: str = Form(...),
@@ -92,6 +178,14 @@ async def create_portrait(
     customReason: Optional[str] = Form(default=None),
 ) -> PortraitResponse:
     response.headers["Cache-Control"] = "no-store, max-age=0"
+
+    client_ip = _extract_client_ip(request)
+    if not rate_limiter.check(client_ip):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many portrait conversions. Please wait a minute and try again.",
+        )
+
     try:
         clean_name, clean_occasion, clean_custom = validate_portrait_metadata(
             recipient_name=recipientName,
@@ -109,7 +203,7 @@ async def create_portrait(
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Uploaded image exceeds 15 MB limit.")
+        raise HTTPException(status_code=413, detail="Uploaded image exceeds 12 MB limit.")
 
     try:
         portrait_data = await run_in_threadpool(convert_image_to_ascii, raw_bytes)
