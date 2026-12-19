@@ -2268,6 +2268,15 @@ export const LivingAsciiCanvas = forwardRef<
       if (canUseAtlas) {
         const halfW = atlasSlotW * 0.5;
         const halfH = atlasSlotH * 0.5;
+        const settledSnap =
+          reduced ||
+          (elapsed >= ZOOM_END &&
+            !curActive &&
+            rCount === 0 &&
+            !holdBreeze &&
+            gustRibbon < 0.02);
+        const prevSmooth = ctx.imageSmoothingEnabled;
+        ctx.imageSmoothingEnabled = !settledSnap;
         for (let b = 0; b < BUCKETS; b++) {
           const cnt = bucketCnt[b];
           if (cnt === 0) continue;
@@ -2278,19 +2287,24 @@ export const LivingAsciiCanvas = forwardRef<
           for (let j = 0; j < cnt; j++) {
             const cIdx = chars[j];
             if (cIdx <= 0 || cIdx >= RAMP_LEN) continue;
+            const rawDx = xs[j] - halfW;
+            const rawDy = ys[j] - halfH;
+            const dx = settledSnap ? Math.round(rawDx * dpr) / dpr : rawDx;
+            const dy = settledSnap ? Math.round(rawDy * dpr) / dpr : rawDy;
             ctx.drawImage(
               atlasCanvas,
               cIdx * atlasSlotPxW,
               srcY,
               atlasSlotPxW,
               atlasSlotPxH,
-              xs[j] - halfW,
-              ys[j] - halfH,
+              dx,
+              dy,
               atlasSlotW,
               atlasSlotH,
             );
           }
         }
+        ctx.imageSmoothingEnabled = prevSmooth;
       } else {
         ctx.font = `500 ${fontSize.toFixed(2)}px "SF Mono", "Menlo", "Consolas", "Liberation Mono", "Courier New", monospace`;
         ctx.textAlign = "center";
