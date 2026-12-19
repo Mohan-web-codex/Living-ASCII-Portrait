@@ -759,3 +759,19 @@ def test_exif_orientation_transpose(client: TestClient) -> None:
     assert res.status_code == 201, res.text
     pdata = res.json()["portraitData"]
     assert len(pdata["cells"]) > 500
+
+
+@pytest.mark.parametrize(
+    "occasion",
+    ["Birthday", "Love You", "Anniversary", "Congratulations", "Thank You", "Diwali", "New Year"],
+)
+def test_expanded_occasions_roundtrip(client: TestClient, occasion: str) -> None:
+    """All expanded occasion presets must save and retrieve cleanly."""
+    img_bytes = _make_portrait_bytes("PNG", size=(240, 260))
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("occ.png", img_bytes, "image/png")},
+        data={"recipientName": "Mohan", "occasion": occasion},
+    )
+    assert res.status_code == 201, res.text
+    assert res.json()["occasion"] == occasion
