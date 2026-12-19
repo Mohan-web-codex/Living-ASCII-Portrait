@@ -736,3 +736,26 @@ def test_security_headers_12mb_limit_and_rate_limiter(client: TestClient) -> Non
     )
     assert r_limited.status_code == 429
     assert "Too many" in r_limited.json()["detail"]
+
+
+def test_exif_orientation_transpose(client: TestClient) -> None:
+    """EXIF-rotated mobile JPEGs (Orientation=6, 90° CW) must decode upright without crashing."""
+    w, h = 480, 360
+    img = Image.new("RGB", (w, h), (0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([w * 0.25, h * 0.12, w * 0.75, h * 0.68], fill=(64, 62, 60))
+    draw.ellipse([w * 0.34, h * 0.20, w * 0.66, h * 0.58], fill=(192, 184, 176))
+    exif = img.getexif()
+    exif[274] = 6  # Orientation: Rotate 90 CW
+
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", exif=exif.tobytes())
+
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("rotated_mobile.jpg", buf.getvalue(), "image/jpeg")},
+        data={"recipientName": "ExifTest", "occasion": "Gift"},
+    )
+    assert res.status_code == 201, res.text
+    pdata = res.json()["portraitData"]
+    assert len(pdata["cells"]) > 500
