@@ -85,13 +85,36 @@ npm run dev
 
 Open `http://localhost:3000`.
 
+## Security, Privacy & Resilience
+
+- **Temporary Photo Lifecycle:** Uploaded photos are decoded in memory, converted into compact ASCII cell data (`portraitData`), and immediately wiped (`raw_bytes = b""` + `gc.collect()`). Raw photos are never written to disk or object storage — only the generated ASCII JSON and short shareable link (`/{name}-{3-4char}`) persist in Neon Postgres.
+- **Upload Guardrails & Rate Limiting:** `POST /api/portraits` enforces a `12 MB` upload limit (`413`), `25 MP` Pillow decompression-bomb protection (`400`), header byte verification, and a sliding-window per-IP rate limiter (`12/min`, `60/hr`, returning `429`).
+- **Resilient Proxy & Error Recovery:** Next.js `/api/portraits` enforces a `75s` timeout, retries transient `502/503/504` responses once after `2.5s`, sanitizes HTML gateway errors into clean JSON, and enforces `no-store` caching. Missing or broken routes show dark glassmorphic `not-found.tsx` / `error.tsx` boundaries with recovery actions.
+- **Security Headers & SEO:** Security headers (`X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`) are enabled across FastAPI and Next.js (`next.config.ts`), paired with `robots.ts` and `sitemap.ts`.
+
+## Keyboard Shortcuts (Viewer)
+
+| Key | Action |
+| --- | --- |
+| `R` | Replay cinematic materialization & zoom |
+| `Space` | Pause / Resume animation |
+| `W` | Trigger directional wind gust |
+| `B` | Trigger natural eye blink |
+| `C` | Copy shareable portrait link |
+| `S` | Download clean cursor- & hover-free PNG snapshot |
+| `Esc` | Close appearance controls popover |
+
 ## Deployment Environment Variables (Vercel + Render + Neon Postgres)
 
-- **Backend (Render / Python host running `backend/`):**
+Templates are provided in `backend/.env.example` and `frontend/.env.example` (along with a ready-to-use `render.yaml` Blueprint and `.github/workflows/ci.yml`):
+
+- **Backend (Render Python service via `render.yaml`):**
   - `DATABASE_URL`: Neon Postgres connection string (`postgresql://...`). Initialize tables with `backend/schema.sql` or let `storage.py` create `portraits` automatically on startup.
-  - `CORS_ORIGINS`: Comma-separated allowed origins for direct backend calls.
+  - `ALLOWED_ORIGINS`: Optional comma-separated allowed CORS origins (defaults to `*` when unset).
+  - `RATE_LIMIT_ENABLED`: Enable/disable per-IP rate limiting (`true` by default).
 - **Frontend (Vercel deploying `frontend/`):**
   - `BACKEND_API_URL`: Public URL of your deployed FastAPI backend service (defaults to `http://127.0.0.1:8000` locally).
+  - `NEXT_PUBLIC_SITE_URL`: Canonical public frontend URL for Open Graph metadata and `sitemap.xml`.
 
 ## Verification
 
