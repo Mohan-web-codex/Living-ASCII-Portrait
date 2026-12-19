@@ -35,8 +35,16 @@ export async function GET(
     }
 
     const text = await upstream.text();
+    const isHtml =
+      contentType.toLowerCase().includes("text/html") ||
+      text.trimStart().startsWith("<") ||
+      /<!doctype\s+html/i.test(text);
     return NextResponse.json(
-      { detail: text || "Failed to load portrait." },
+      {
+        detail: isHtml
+          ? "Portrait service is momentarily busy. Please try again."
+          : text.slice(0, 300) || "Failed to load portrait.",
+      },
       { status: upstream.status, headers: NO_STORE_HEADERS },
     );
   } catch (error) {
