@@ -9,6 +9,7 @@ import {
   Download,
   RotateCcw,
   SlidersHorizontal,
+  Sparkles,
 } from "lucide-react";
 import {
   LivingAsciiCanvas,
@@ -17,6 +18,7 @@ import {
   type PaletteTheme,
 } from "@/components/LivingAsciiCanvas";
 import { LogoMark } from "@/components/Navbar";
+import { OccasionIntroStage } from "@/components/OccasionIntroStage";
 import { usePortraitTransition } from "@/lib/portrait-transition";
 import type { PortraitRecord } from "@/types/portrait";
 
@@ -35,7 +37,15 @@ function isValidTheme(val: string | null): val is PaletteTheme {
   return val === "silver" || val === "cyan" || val === "amber" || val === "green";
 }
 
-export function PortraitViewer({ slug }: { slug: string }) {
+export function PortraitViewer({
+  slug,
+  initialSkip = false,
+  initialTheme,
+}: {
+  slug: string;
+  initialSkip?: boolean;
+  initialTheme?: string;
+}) {
   const {
     consumeCachedPortrait,
     notifyPortraitMounted,
@@ -59,13 +69,21 @@ export function PortraitViewer({ slug }: { slug: string }) {
   const [gyroEnabled, setGyroEnabled] = useState(false);
   const [gyroStatus, setGyroStatus] = useState<GyroStatus>("unsupported");
   const [copied, setCopied] = useState(false);
-  const [holdingEntrance, setHoldingEntrance] = useState(() =>
+  const [waitingForTransition, setWaitingForTransition] = useState(() =>
     isWaitingForEntrance(slug),
   );
+  const [introOpen, setIntroOpen] = useState(() => !initialSkip);
+  const [introBlockingPortrait, setIntroBlockingPortrait] = useState(
+    () => !initialSkip,
+  );
+  const [introReplayKey, setIntroReplayKey] = useState(0);
 
   // Optional collapsed studio controls state
   const [controlsOpen, setControlsOpen] = useState(false);
-  const [theme, setTheme] = useState<PaletteTheme>("silver");
+  const [theme, setTheme] = useState<PaletteTheme>(() => {
+    const candidate = initialTheme ?? null;
+    return isValidTheme(candidate) ? candidate : "silver";
+  });
   const [contrast, setContrast] = useState(1.0);
   const [glowEnabled, setGlowEnabled] = useState(true);
   const [paused, setPaused] = useState(false);
@@ -96,13 +114,10 @@ export function PortraitViewer({ slug }: { slug: string }) {
 
   useEffect(() => {
     if (!isWaitingForEntrance(slug)) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setHoldingEntrance(false);
       return;
     }
-    setHoldingEntrance(true);
     return subscribeEntranceStart(() => {
-      setHoldingEntrance(false);
+      setWaitingForTransition(false);
     });
   }, [isWaitingForEntrance, slug, subscribeEntranceStart]);
 
@@ -225,6 +240,16 @@ export function PortraitViewer({ slug }: { slug: string }) {
     announce("Portrait replayed");
   }, [announce]);
 
+  const handleReplayGreeting = useCallback(() => {
+    setControlsOpen(false);
+    setPaused(false);
+    setIntroReplayKey((k) => k + 1);
+    setIntroBlockingPortrait(true);
+    setIntroOpen(true);
+    canvasHandleRef.current?.replay();
+    announce("Replaying occasion greeting");
+  }, [announce]);
+
   const handleSavePng = useCallback(async () => {
     if (!record) return;
     setExportingPng(true);
@@ -256,6 +281,7 @@ export function PortraitViewer({ slug }: { slug: string }) {
   // Desktop keyboard shortcuts: R Replay, Space Pause/Resume, W Wind, B Blink, C Copy, S Save PNG, Esc Close
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (introOpen) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
@@ -298,7 +324,7 @@ export function PortraitViewer({ slug }: { slug: string }) {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [announce, controlsOpen, handleCopyLink, handleReplay, handleSavePng]);
+  }, [announce, controlsOpen, handleCopyLink, handleReplay, handleSavePng, introOpen]);
 
   if (loading) {
     return (
@@ -347,7 +373,7 @@ export function PortraitViewer({ slug }: { slug: string }) {
         ref={canvasHandleRef}
         data={record.portraitData}
         gyroEnabled={gyroEnabled}
-        holdEntrance={holdingEntrance}
+        holdEntrance={waitingForTransition || introBlockingPortrait}
         theme={theme}
         contrast={contrast}
         glowEnabled={glowEnabled}
@@ -357,8 +383,34 @@ export function PortraitViewer({ slug }: { slug: string }) {
         onFirstPaint={handleFirstPaint}
       />
 
+      {/* Solid #000000 shield behind PixelBlockReveal until loader curtain begins radial dissolve */}
+      {introOpen && waitingForTransition && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-40 bg-black"
+        />
+      )}
+
+      {/* Choreographed 4-stage Occasion Intro Curtain (runs before portrait materialization) */}
+      {introOpen && !waitingForTransition && (
+        <OccasionIntroStage
+          key={`${record.slug}:${introReplayKey}`}
+          active={true}
+          recipientName={record.recipientName}
+          occasion={record.occasion}
+          customReason={record.customReason}
+          onStartPortraitReveal={() => {
+            setIntroBlockingPortrait(false);
+          }}
+          onComplete={() => {
+            setIntroBlockingPortrait(false);
+            setIntroOpen(false);
+          }}
+        />
+      )}
+
       {/* Top HUD Header with safe-area padding */}
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-2 pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))] sm:pt-[max(1rem,env(safe-area-inset-top))] sm:pr-[max(1rem,env(safe-area-inset-right))] sm:pl-[max(1rem,env(safe-area-inset-left))]">
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-50 flex items-center justify-between gap-2 pt-[max(0.75rem,env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pl-[max(0.75rem,env(safe-area-inset-left))] sm:pt-[max(1rem,env(safe-area-inset-top))] sm:pr-[max(1rem,env(safe-area-inset-right))] sm:pl-[max(1rem,env(safe-area-inset-left))]">
         {/* Top-left quiet clickable M home link + recipient attribution */}
         <div className="flex min-w-0 items-center gap-1.5 select-none sm:gap-2">
           <Link
@@ -368,16 +420,24 @@ export function PortraitViewer({ slug }: { slug: string }) {
           >
             <LogoMark className="h-4 w-auto sm:h-3.5" />
           </Link>
-          <p className="truncate font-mono text-[11px] text-white/65">
+          <p
+            className={`truncate font-mono text-[11px] text-white/65 transition-opacity duration-500 ${
+              introOpen ? "opacity-0" : "opacity-100"
+            }`}
+          >
             {record.recipientName}
             {occasionLabel ? ` · ${occasionLabel}` : ""}
           </p>
         </div>
 
-        {/* Top-right safe-area cluster: Tilt (iOS) + Replay + Collapsed Controls + Copy Link */}
+        {/* Top-right safe-area cluster: fades in after greeting dissolves into portrait */}
         <div
           ref={controlsContainerRef}
-          className="pointer-events-auto relative flex shrink-0 items-center gap-1.5 sm:gap-2"
+          className={`relative flex shrink-0 items-center gap-1.5 transition-opacity duration-500 sm:gap-2 ${
+            introOpen
+              ? "pointer-events-none opacity-0"
+              : "pointer-events-auto opacity-100"
+          }`}
         >
           {gyroStatus === "needs-permission" && (
             <button
@@ -527,16 +587,27 @@ export function PortraitViewer({ slug }: { slug: string }) {
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    void handleSavePng();
-                  }}
-                  className="flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/20 bg-white/10 font-medium text-neutral-100 transition-colors hover:border-white/35 hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:min-h-[36px]"
-                >
-                  <Download className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
-                  <span>Save PNG Snapshot</span>
-                </button>
+                <div className="flex flex-col gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleReplayGreeting}
+                    className="flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] font-medium text-neutral-200 transition-colors hover:border-white/30 hover:bg-white/12 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:min-h-[36px]"
+                  >
+                    <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                    <span>Replay Greeting</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleSavePng();
+                    }}
+                    className="flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/20 bg-white/10 font-medium text-neutral-100 transition-colors hover:border-white/35 hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:min-h-[36px]"
+                  >
+                    <Download className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                    <span>Save PNG Snapshot</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}

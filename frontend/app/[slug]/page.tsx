@@ -94,13 +94,23 @@ export async function generateMetadata({
 
 export default async function ShortPortraitPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<{ skip?: string; t?: string }>;
 }) {
   const { slug } = await params;
+  const sp = await searchParams;
   const clean = slug.trim().toLowerCase();
   if (!clean || RESERVED_ROOT_SLUGS.has(clean)) {
     notFound();
   }
-  return <PortraitViewer key={clean} slug={clean} />;
+  return (
+    <PortraitViewer
+      key={clean}
+      slug={clean}
+      initialSkip={sp?.skip === "1"}
+      initialTheme={sp?.t}
+    />
+  );
 }
