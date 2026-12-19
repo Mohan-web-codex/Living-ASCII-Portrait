@@ -12,7 +12,8 @@ Transform any portrait photo into a living, interactive monochrome ASCII digital
   - **Pre-Upload Optimization, Live Cutout Preview & Zero-Flash Loader:** Client-side canvas resizing (`<= 1024px`) & transparent-PNG passthrough (`lib/image-optimize.ts`), instant lightweight browser-side `Cutout` / `Original` thumbnail preview (`lib/cutout-preview.ts`), silent `/api/health` Render warm-up, balanced slow-to-fast progressive loading curve (`~900ms` min showcase), and a root `z-[9999]` `#000000` curtain with a `600ms` radial `PixelBlockReveal` dissolve.
   - **3-Phase Cinematic Framed Timeline:** Top-to-bottom falling-character materialization (`0–5s`) with 135 ambient dust particles, 2-second full-portrait reveal (`5–7s`), and gentle framed close-up zoom (`7–10.4s`) preserving clean `#000000` gallery margins around face, hair, and shoulders.
   - **Interactive Atlas & Direct Gestures:** Offscreen glyph sprite atlas (`drawImage` fast path), GPU-friendly bilinear bloom, 5-layer kinematics (flowing hair + autonomous wind gusts + stray drifting edge particles, shared-midpoint eye tracking & blinking, breathing sway, single-glyph luminance-dip shimmer, bbox-culled `48u` tight-radius hover physics with face anti-collapse protection, coherent silk hair strand wake, cursor proximity shimmer, hold magnetic breeze, and double-tap shockwaves).
-  - **Minimal HUD, Controls Popover & Short Links:** Served directly at `/{slug}` (e.g., `/ananya-k7x`) with `308` permanent redirects from legacy `/p/{slug}` links, clickable **M** home mark, Replay button, collapsed Appearance popover (`?t=` palette tint, contrast slider, bloom toggle, clean cursor- and hover-free PNG snapshot export), and desktop shortcuts (`R`, `Space`, `W`, `B`, `C`, `S`).
+  - **Choreographed 4-Stage Occasion Intro Curtain:** Directly before the portrait reveals (on both fresh uploads and shared `/{slug}` links), an interactive WebGL2 `<ASCIIText />` headline cascades top-to-bottom (`Birthday`, `Love You`, `Anniversary`, `Congratulations`, `Thank You`, `Diwali`, `New Year`, or custom dedications), smoothly docks into a live scaled top bar, fades in an auto-fitted animated `<ascii-art>` centerpiece (cake, 3D heart, rotating star, aurora, diyas, tree — with built-in local animated fallbacks), and presents a centered `Continue to Portrait →` CTA (supports `?skip=1` bypass and `Replay Greeting` inside the Controls popover).
+  - **Minimal HUD, Controls Popover & Short Links:** Served directly at `/{slug}` (e.g., `/ananya-k7x`) with `308` permanent redirects from legacy `/p/{slug}` links, clickable **M** home mark, Replay button, collapsed Appearance popover (`?t=` palette tint, contrast slider, bloom toggle, `Replay Greeting`, clean cursor- and hover-free PNG snapshot export), and desktop shortcuts (`R`, `Space`, `W`, `B`, `C`, `S`).
 - **Backend (`backend/`):** Python FastAPI (`GZipMiddleware`, lifespan model preload) + `engineVersion: 4` vectorized `240×100` / `1024×576` vision pipeline (`MediaPipe` + `<=320px` trimap `GrabCut` person-only segmentation + interior DoG & dark-feature crease clarity + sweet-spot exposure + bottom-row cleanup in `backend/app/ascii_engine.py`), `psycopg` Neon Postgres connection pooling (`backend/app/storage.py`) with automatic SQLite dev fallback, and read-only `?count_view=false` metadata lookups.
 - **Legacy (`legacy/`):** Original static HTML/CSS/Canvas reference prototype (`index.html`, `styles.css`, `portrait-data.js`, `wallpaper.js`, `build_portrait_data.py`).
 
@@ -33,16 +34,21 @@ Living-ASCII-Portrait-main/
 │   │   ├── p/[slug]/page.tsx              # Permanent redirect to /{slug}
 │   │   └── api/portraits/                 # Same-origin proxy routes to FastAPI backend
 │   ├── components/
+│   │   ├── AsciiArtPiece.tsx              # Responsive auto-fit <ascii-art> wrapper & local animated fallbacks
 │   │   ├── AsciiConversionLoader.tsx      # Unified M header + ImageGenerationLoader + 3D ASCII Torus + Pixel Block Wipe
+│   │   ├── ASCIIText.tsx                  # Upgraded WebGL2 multi-line ASCIIText with top-to-bottom drop shader
 │   │   ├── AsciiTorusCanvas.tsx           # 3D rotating monochrome ASCII torus
 │   │   ├── LivingAsciiCanvas.tsx          # 60-120fps Sprite Atlas Living ASCII engine
 │   │   ├── Navbar.tsx                     # Geometric M brand mark + developer links
+│   │   ├── OccasionIntroStage.tsx         # 4-stage choreographed greeting curtain (cascade -> dock -> centerpiece -> exit)
 │   │   ├── PixelBlockReveal.tsx           # Radial multi-wave black tile dissolve
-│   │   ├── PortraitViewer.tsx             # Framed viewer + Replay + collapsed Appearance HUD + copy pill
-│   │   ├── UploadStudio.tsx               # Compact dropzone + live short-link preview + retry handling
+│   │   ├── PortraitViewer.tsx             # Framed viewer + Occasion Intro + Replay + collapsed Appearance HUD + copy pill
+│   │   ├── UploadStudio.tsx               # Compact dropzone + live cutout preview + short-link preview + retry handling
 │   │   └── ui/                            # Aceternity UI components
 │   ├── lib/
-│   │   ├── image-optimize.ts              # Client-side resize & transparent PNG black-matte optimizer
+│   │   ├── cutout-preview.ts              # Fast browser cutout/backdrop preview helper
+│   │   ├── image-optimize.ts              # Client-side resize & transparent PNG passthrough optimizer
+│   │   ├── occasion-intro.ts              # Smart occasion keyword/custom headline & ASCII piece resolver
 │   │   ├── portrait-form.ts               # Form & slug helpers
 │   │   └── portrait-transition.tsx        # Root zero-flash state-machine transition curtain
 │   └── types/
