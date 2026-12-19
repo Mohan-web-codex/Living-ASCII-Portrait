@@ -17,6 +17,7 @@ ALLOWED_OCCASIONS = {
     "Congratulations",
     "Thank You",
     "Diwali",
+    "Merry Christmas",
     "New Year",
     "Proposal",
     "Gift",

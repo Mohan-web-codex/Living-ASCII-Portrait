@@ -5,6 +5,7 @@ export const OCCASION_OPTIONS = [
   "Congratulations",
   "Thank You",
   "Diwali",
+  "Merry Christmas",
   "New Year",
   "Proposal",
   "Gift",

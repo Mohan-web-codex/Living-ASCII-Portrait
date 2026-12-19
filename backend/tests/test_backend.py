@@ -763,7 +763,16 @@ def test_exif_orientation_transpose(client: TestClient) -> None:
 
 @pytest.mark.parametrize(
     "occasion",
-    ["Birthday", "Love You", "Anniversary", "Congratulations", "Thank You", "Diwali", "New Year"],
+    [
+        "Birthday",
+        "Love You",
+        "Anniversary",
+        "Congratulations",
+        "Thank You",
+        "Diwali",
+        "Merry Christmas",
+        "New Year",
+    ],
 )
 def test_expanded_occasions_roundtrip(client: TestClient, occasion: str) -> None:
     """All expanded occasion presets must save and retrieve cleanly."""
