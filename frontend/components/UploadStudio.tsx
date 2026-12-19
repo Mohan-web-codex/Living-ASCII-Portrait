@@ -5,6 +5,10 @@ import { AnimatePresence, motion } from "motion/react";
 import { AlertCircle, ChevronDown, Image as ImageIcon, X } from "lucide-react";
 import { FileUpload } from "@/components/ui/file-upload";
 import {
+  generateLiveCutoutPreview,
+  type CutoutPreviewResult,
+} from "@/lib/cutout-preview";
+import {
   clampToMaxWords,
   countWords,
   formatCompactFileSize,
@@ -26,6 +30,11 @@ export function UploadStudio() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewFailed, setPreviewFailed] = useState(false);
+  const [cutoutPreview, setCutoutPreview] =
+    useState<CutoutPreviewResult | null>(null);
+  const [previewMode, setPreviewMode] = useState<"cutout" | "original">(
+    "cutout",
+  );
   const [dimensions, setDimensions] = useState<{ w: number; h: number } | null>(
     null,
   );
@@ -40,6 +49,7 @@ export function UploadStudio() {
 
   const previewUrlRef = useRef<string | null>(null);
   const lastWarmupAtRef = useRef<number>(0);
+  const previewReqIdRef = useRef<number>(0);
 
   const warmUpBackend = () => {
     lastWarmupAtRef.current = Date.now();
@@ -96,15 +106,28 @@ export function UploadStudio() {
     setSelectedFile(file);
     setPreviewUrl(nextUrl);
     setPreviewFailed(false);
+    setCutoutPreview(null);
+    setPreviewMode("cutout");
     setDimensions(null);
     setSubmitError(null);
+
+    const reqId = ++previewReqIdRef.current;
+    void generateLiveCutoutPreview(file).then((result) => {
+      if (previewReqIdRef.current === reqId && result) {
+        setCutoutPreview(result);
+        setDimensions({ w: result.origW, h: result.origH });
+      }
+    });
   };
 
   const handleClearFile = () => {
+    previewReqIdRef.current++;
     revokeCurrentPreview();
     setSelectedFile(null);
     setPreviewUrl(null);
     setPreviewFailed(false);
+    setCutoutPreview(null);
+    setPreviewMode("cutout");
     setDimensions(null);
     setSubmitError(null);
     setUploadResetKey((k) => k + 1);
@@ -191,17 +214,30 @@ export function UploadStudio() {
               Supports PNG, JPG, JPEG, WEBP, GIF, AVIF, HEIC, BMP, SVG
             </p>
           ) : (
-            <div className="flex items-center justify-between gap-2.5 rounded-xl border border-neutral-200 bg-neutral-50/90 px-3 py-2 dark:border-white/10 dark:bg-neutral-900/70">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-neutral-200 bg-neutral-50/90 px-3 py-2 dark:border-white/10 dark:bg-neutral-900/70">
               <div className="flex min-w-0 items-center gap-2.5">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-neutral-200 bg-neutral-100 dark:border-white/10 dark:bg-neutral-950">
+                <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-neutral-200 bg-black dark:border-white/15">
                   {previewUrl && !previewFailed ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
-                      src={previewUrl}
-                      alt={`Portrait preview for ${selectedFile.name}`}
+                      src={
+                        previewMode === "cutout" && cutoutPreview
+                          ? cutoutPreview.dataUrl
+                          : previewUrl
+                      }
+                      alt={
+                        previewMode === "cutout" && cutoutPreview
+                          ? `Isolated preview for ${selectedFile.name}`
+                          : `Original preview for ${selectedFile.name}`
+                      }
                       onLoad={(e) => {
                         const img = e.currentTarget;
-                        if (img.naturalWidth && img.naturalHeight) {
+                        if (
+                          !dimensions &&
+                          (previewMode === "original" || !cutoutPreview) &&
+                          img.naturalWidth &&
+                          img.naturalHeight
+                        ) {
                           setDimensions({
                             w: img.naturalWidth,
                             h: img.naturalHeight,
@@ -212,7 +248,7 @@ export function UploadStudio() {
                       className="h-full w-full object-cover"
                     />
                   ) : (
-                    <div className="flex flex-col items-center justify-center text-neutral-500 dark:text-neutral-400">
+                    <div className="flex flex-col items-center justify-center text-neutral-400">
                       <ImageIcon className="h-4 w-4" aria-hidden="true" />
                       <span className="mt-0.5 font-mono text-[9px] leading-none">
                         {fileExtension}
@@ -225,10 +261,27 @@ export function UploadStudio() {
                   <p className="truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
                     {selectedFile.name}
                   </p>
-                  <p className="mt-0.5 font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
-                    {formatCompactFileSize(selectedFile.size)}
-                    {dimensions ? ` · ${dimensions.w}×${dimensions.h}` : ""}
-                  </p>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
+                    <span>
+                      {formatCompactFileSize(selectedFile.size)}
+                      {dimensions ? ` · ${dimensions.w}×${dimensions.h}` : ""}
+                    </span>
+                    {cutoutPreview && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewMode((m) =>
+                            m === "cutout" ? "original" : "cutout",
+                          )
+                        }
+                        aria-pressed={previewMode === "cutout"}
+                        aria-label="Toggle live cutout preview"
+                        className="inline-flex cursor-pointer items-center rounded border border-neutral-300 bg-white px-1.5 py-0.5 text-[10px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 dark:border-white/15 dark:bg-black/60 dark:text-neutral-200 dark:hover:bg-white/10"
+                      >
+                        {previewMode === "cutout" ? "Cutout" : "Original"}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -236,7 +289,7 @@ export function UploadStudio() {
                 <button
                   type="button"
                   onClick={handleChangePhotoClick}
-                  className="rounded-lg border border-neutral-200 bg-white px-2.5 py-1 text-xs font-medium text-neutral-700 transition-colors hover:border-neutral-300 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 dark:border-white/15 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:border-white/25 dark:hover:bg-neutral-800 dark:hover:text-white dark:focus-visible:ring-neutral-600"
+                  className="inline-flex min-h-[44px] items-center rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 transition-colors hover:border-neutral-300 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 sm:min-h-[34px] dark:border-white/15 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:border-white/25 dark:hover:bg-neutral-800 dark:hover:text-white dark:focus-visible:ring-neutral-600"
                 >
                   Change photo
                 </button>
@@ -244,9 +297,9 @@ export function UploadStudio() {
                   type="button"
                   onClick={handleClearFile}
                   aria-label="Remove selected photo"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-transparent text-neutral-500 transition-colors hover:border-neutral-200 hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 dark:text-neutral-400 dark:hover:border-white/15 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:focus-visible:ring-neutral-600"
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-transparent text-neutral-500 transition-colors hover:border-neutral-200 hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 sm:min-h-[34px] sm:min-w-[34px] dark:text-neutral-400 dark:hover:border-white/15 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:focus-visible:ring-neutral-600"
                 >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -278,9 +331,9 @@ export function UploadStudio() {
               onChange={handleNameChange}
               placeholder="Enter name (e.g. Ananya)"
               maxLength={MAX_NAME_LENGTH}
-              autoComplete="off"
+              autoComplete="name"
               required
-              className="h-10 w-full rounded-lg border border-neutral-200 bg-neutral-50/50 px-3 text-sm text-neutral-950 placeholder:text-neutral-400 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:border-white/10 dark:bg-black/70 dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
+              className="h-11 w-full rounded-lg border border-neutral-200 bg-neutral-50/50 px-3 text-base text-neutral-950 placeholder:text-neutral-400 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 sm:h-10 sm:text-sm dark:border-white/10 dark:bg-black/70 dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
             />
           </div>
 
@@ -298,7 +351,7 @@ export function UploadStudio() {
                 name="occasion"
                 value={occasion}
                 onChange={handleOccasionChange}
-                className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-neutral-200 bg-neutral-50/50 pr-9 pl-3 text-sm text-neutral-950 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:border-white/10 dark:bg-black/70 dark:text-neutral-100 dark:focus:border-white/25 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
+                className="h-11 w-full cursor-pointer appearance-none rounded-lg border border-neutral-200 bg-neutral-50/50 pr-9 pl-3 text-base text-neutral-950 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 sm:h-10 sm:text-sm dark:border-white/10 dark:bg-black/70 dark:text-neutral-100 dark:focus:border-white/25 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
               >
                 {OCCASION_OPTIONS.map((option) => (
                   <option key={option} value={option}>
@@ -350,7 +403,7 @@ export function UploadStudio() {
                   onChange={handleCustomReasonChange}
                   placeholder="Write your custom occasion or note (max 20 words)..."
                   aria-describedby="custom-reason-counter"
-                  className="w-full resize-none rounded-lg border border-neutral-200 bg-neutral-50/50 px-3 py-2 text-sm leading-snug text-neutral-950 placeholder:text-neutral-400 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 dark:border-white/10 dark:bg-black/70 dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
+                  className="w-full resize-none rounded-lg border border-neutral-200 bg-neutral-50/50 px-3 py-2 text-base leading-snug text-neutral-950 placeholder:text-neutral-400 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 sm:text-sm dark:border-white/10 dark:bg-black/70 dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
                 />
                 <div className="mt-1 flex items-center justify-between gap-2 px-0.5">
                   <span className="text-[11px] text-neutral-500">
@@ -405,7 +458,7 @@ export function UploadStudio() {
         <button
           type="submit"
           disabled={!canSubmit}
-          className="inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent bg-neutral-950 px-4 text-sm font-medium text-white transition-colors hover:bg-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900 focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:cursor-not-allowed disabled:border-neutral-200 disabled:bg-neutral-100 disabled:text-neutral-400 dark:bg-[#d8e0e8] dark:text-neutral-950 dark:hover:bg-white dark:focus-visible:ring-neutral-200 dark:focus-visible:ring-offset-neutral-950 dark:disabled:border-white/10 dark:disabled:bg-neutral-900 dark:disabled:text-neutral-500"
+          className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent bg-neutral-950 px-4 text-sm font-medium text-white transition-colors hover:bg-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900 focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:cursor-not-allowed disabled:border-neutral-200 disabled:bg-neutral-100 disabled:text-neutral-400 dark:bg-[#d8e0e8] dark:text-neutral-950 dark:hover:bg-white dark:focus-visible:ring-neutral-200 dark:focus-visible:ring-offset-neutral-950 dark:disabled:border-white/10 dark:disabled:bg-neutral-900 dark:disabled:text-neutral-500"
         >
           <span>Convert to Living ASCII →</span>
         </button>
