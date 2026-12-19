@@ -355,7 +355,7 @@ export function UploadStudio() {
               >
                 {OCCASION_OPTIONS.map((option) => (
                   <option key={option} value={option}>
-                    {option}
+                    {option === "Custom" ? "Custom Note" : option}
                   </option>
                 ))}
               </select>
