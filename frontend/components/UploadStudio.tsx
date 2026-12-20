@@ -1,13 +1,27 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { AlertCircle, ChevronDown, Image as ImageIcon, X } from "lucide-react";
+import {
+  AlertCircle,
+  ChevronDown,
+  Image as ImageIcon,
+  Loader2,
+  WifiOff,
+  X,
+} from "lucide-react";
+import {
+  readColdStartEstimateMs,
+  recordColdStartDurationMs,
+} from "@/components/BackendWakeModal";
+import { useFeedback } from "@/components/FeedbackToast";
+import { GradientASCII } from "@/components/GradientASCII";
 import { FileUpload } from "@/components/ui/file-upload";
 import {
   generateLiveCutoutPreview,
   type CutoutPreviewResult,
 } from "@/lib/cutout-preview";
+import { optimizeImageForUpload } from "@/lib/image-optimize";
 import {
   clampToMaxWords,
   countWords,
@@ -17,26 +31,37 @@ import {
   slugifyName,
 } from "@/lib/portrait-form";
 import { usePortraitTransition } from "@/lib/portrait-transition";
+import { cn } from "@/lib/utils";
 import {
   OCCASION_OPTIONS,
   type OccasionOption,
   type PortraitUploadPayload,
 } from "@/types/portrait";
-import { cn } from "@/lib/utils";
+
+type EngineHealthStatus = "checking" | "ready" | "waking" | "offline";
 
 export function UploadStudio() {
-  const { startConversion } = usePortraitTransition();
+  const {
+    startConversion,
+    openWakeModal,
+    subscribeEngineAwake,
+    isBusy: isTransitionBusy,
+  } = usePortraitTransition();
+  const { pushToast } = useFeedback();
 
+  const [isMobile, setIsMobile] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [optimizedFile, setOptimizedFile] = useState<File | null>(null);
+  const [isPreparing, setIsPreparing] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewFailed, setPreviewFailed] = useState(false);
   const [cutoutPreview, setCutoutPreview] =
     useState<CutoutPreviewResult | null>(null);
   const [previewMode, setPreviewMode] = useState<"cutout" | "original">(
-    "cutout",
+    "cutout"
   );
   const [dimensions, setDimensions] = useState<{ w: number; h: number } | null>(
-    null,
+    null
   );
   const [uploadResetKey, setUploadResetKey] = useState(0);
 
@@ -47,29 +72,120 @@ export function UploadStudio() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [hostLabel, setHostLabel] = useState("domain");
 
+  const [engineStatus, setEngineStatus] =
+    useState<EngineHealthStatus>("checking");
+  const [wakeEtaSec, setWakeEtaSec] = useState<number>(45);
+
   const previewUrlRef = useRef<string | null>(null);
   const lastWarmupAtRef = useRef<number>(0);
   const previewReqIdRef = useRef<number>(0);
+  const wakeStartedAtRef = useRef<number | null>(null);
 
-  const warmUpBackend = () => {
+  const checkEngineHealth = useCallback(async () => {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setEngineStatus("offline");
+      return;
+    }
     lastWarmupAtRef.current = Date.now();
-    fetch("/api/health", { cache: "no-store" }).catch(() => {
-      // Ignore silent cold-start warmup errors
-    });
-  };
+    try {
+      const res = await fetch("/api/health", { cache: "no-store" });
+      const data = (await res.json().catch(() => null)) as {
+        status?: string;
+        coldStart?: boolean;
+      } | null;
+
+      if (res.ok && data?.status === "ok") {
+        if (wakeStartedAtRef.current) {
+          recordColdStartDurationMs(Date.now() - wakeStartedAtRef.current);
+          wakeStartedAtRef.current = null;
+        }
+        setEngineStatus("ready");
+      } else {
+        if (!wakeStartedAtRef.current) {
+          wakeStartedAtRef.current = Date.now();
+        }
+        setWakeEtaSec(Math.round(readColdStartEstimateMs() / 1000));
+        setEngineStatus("waking");
+      }
+    } catch {
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setEngineStatus("offline");
+      } else {
+        if (!wakeStartedAtRef.current) {
+          wakeStartedAtRef.current = Date.now();
+        }
+        setWakeEtaSec(Math.round(readColdStartEstimateMs() / 1000));
+        setEngineStatus("waking");
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    if (typeof window !== "undefined" && window.location.host) {
+    if (typeof window === "undefined") return;
+    if (window.location.host) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setHostLabel(window.location.host);
     }
-    warmUpBackend();
+
+    const mq = window.matchMedia("(max-width: 640px)");
+    const rafInit = window.requestAnimationFrame(() => {
+      setIsMobile(mq.matches);
+      setWakeEtaSec(Math.round(readColdStartEstimateMs() / 1000));
+    });
+    const onMqChange = (event: MediaQueryListEvent) => {
+      setIsMobile(event.matches);
+    };
+    mq.addEventListener("change", onMqChange);
+
+    void checkEngineHealth();
+
+    const onOnline = () => {
+      pushToast({
+        id: "network-status-toast",
+        variant: "info",
+        title: "Back online",
+        description: "Re-checking ASCII engine availability…",
+      });
+      void checkEngineHealth();
+    };
+    const onOffline = () => {
+      setEngineStatus("offline");
+      pushToast({
+        id: "network-status-toast",
+        variant: "warning",
+        title: "You are offline",
+        description: "Reconnect to the internet to convert your portrait.",
+      });
+    };
+
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+
+    const unsubAwake = subscribeEngineAwake(() => {
+      wakeStartedAtRef.current = null;
+      setEngineStatus("ready");
+    });
+
     return () => {
+      window.cancelAnimationFrame(rafInit);
+      mq.removeEventListener("change", onMqChange);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      unsubAwake();
       if (previewUrlRef.current) {
         URL.revokeObjectURL(previewUrlRef.current);
       }
     };
-  }, []);
+  }, [checkEngineHealth, pushToast, subscribeEngineAwake]);
+
+  // Gently poll health every 5s when background wakes from sleep
+  useEffect(() => {
+    if (engineStatus !== "waking") return;
+    const id = window.setInterval(() => {
+      void checkEngineHealth();
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [engineStatus, checkEngineHealth]);
 
   const trimmedName = recipientName.trim();
   const trimmedCustomReason = customReason.trim();
@@ -96,7 +212,7 @@ export function UploadStudio() {
     if (!file) return;
 
     if (Date.now() - lastWarmupAtRef.current > 10 * 60 * 1000) {
-      warmUpBackend();
+      void checkEngineHealth();
     }
 
     revokeCurrentPreview();
@@ -104,6 +220,7 @@ export function UploadStudio() {
     previewUrlRef.current = nextUrl;
 
     setSelectedFile(file);
+    setOptimizedFile(null);
     setPreviewUrl(nextUrl);
     setPreviewFailed(false);
     setCutoutPreview(null);
@@ -118,12 +235,18 @@ export function UploadStudio() {
         setDimensions({ w: result.origW, h: result.origH });
       }
     });
+    void optimizeImageForUpload(file).then((prepared) => {
+      if (previewReqIdRef.current === reqId) {
+        setOptimizedFile(prepared);
+      }
+    });
   };
 
   const handleClearFile = () => {
     previewReqIdRef.current++;
     revokeCurrentPreview();
     setSelectedFile(null);
+    setOptimizedFile(null);
     setPreviewUrl(null);
     setPreviewFailed(false);
     setCutoutPreview(null);
@@ -135,7 +258,7 @@ export function UploadStudio() {
 
   const handleChangePhotoClick = () => {
     const input = document.getElementById(
-      "file-upload-handle",
+      "file-upload-handle"
     ) as HTMLInputElement | null;
     if (input) {
       input.value = "";
@@ -155,24 +278,45 @@ export function UploadStudio() {
   };
 
   const handleCustomReasonChange = (
-    e: React.ChangeEvent<HTMLTextAreaElement>,
+    e: React.ChangeEvent<HTMLTextAreaElement>
   ) => {
     const clamped = clampToMaxWords(
       e.target.value,
       customReason,
-      MAX_CUSTOM_WORDS,
+      MAX_CUSTOM_WORDS
     );
     setCustomReason(clamped);
     setSubmitError(null);
   };
 
-  const triggerSubmit = () => {
-    if (!canSubmit || !selectedFile) return;
+  const triggerSubmit = async () => {
+    if (!canSubmit || !selectedFile || isTransitionBusy || isPreparing) return;
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      const msg = "You appear to be offline — reconnect to convert your portrait.";
+      setSubmitError(msg);
+      pushToast({
+        id: "offline-submit-toast",
+        variant: "warning",
+        title: "Offline",
+        description: msg,
+      });
+      return;
+    }
 
     setSubmitError(null);
+    let uploadCandidate = optimizedFile;
+    if (!uploadCandidate) {
+      setIsPreparing(true);
+      try {
+        uploadCandidate = await optimizeImageForUpload(selectedFile);
+      } finally {
+        setIsPreparing(false);
+      }
+    }
 
     const payload: PortraitUploadPayload = {
-      file: selectedFile,
+      file: uploadCandidate ?? selectedFile,
       recipientName: trimmedName,
       slugPreview: `/${slugPreview}`,
       occasion,
@@ -180,46 +324,120 @@ export function UploadStudio() {
     };
 
     startConversion(payload, previewUrl, (message) => {
-      const safeMsg =
-        /<!doctype|<html/i.test(message)
-          ? "Server is waking up — please tap Convert again."
-          : message;
+      const safeMsg = /<!doctype|<html/i.test(message)
+        ? "Server is waking up — please tap Convert again."
+        : message;
       setSubmitError(safeMsg);
     });
   };
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    triggerSubmit();
+    void triggerSubmit();
   };
 
   const fileExtension =
-    selectedFile?.name.split(".").pop()?.toUpperCase() || "IMG";
+    selectedFile?.name.split(".").pop()?.toUpperCase().slice(0, 6) || "IMG";
+  const isPreCutout =
+    cutoutPreview?.mode === "alpha" || cutoutPreview?.mode === "dark-bg";
+  const wasOptimized =
+    Boolean(selectedFile) &&
+    Boolean(optimizedFile) &&
+    optimizedFile!.size < selectedFile!.size;
 
   return (
     <section
       aria-label="Living ASCII Upload Studio"
       className="mx-auto flex w-full max-w-2xl flex-col justify-center px-3.5 py-2 sm:px-6 sm:py-3"
     >
+      {/* Screen 1 Interactive WebGL2 Ambient Horizon + Contrasty Dark Vignette Scrim */}
+      <div className="pointer-events-none fixed inset-0 z-0" aria-hidden="true">
+        <GradientASCII
+          colors={["#1e3fd8", "#f6f8ff", "#a5d8ff", "#38bdf8"]}
+          shape="horizon"
+          characters=" =+xX0S8#@"
+          cellSize={isMobile ? 16 : 18}
+          density={0.8}
+          glyphOpacity={0.82}
+          gradientOpacity={0.85}
+          glow={0.22}
+          flicker={0.18}
+          speed={0.85}
+          grain={0.06}
+          mouseInteraction
+          clickEffect="wave"
+          intro
+          dpr={isMobile ? 1.25 : 1.75}
+          paused={isTransitionBusy}
+        />
+        <div className="pointer-events-none fixed inset-0 bg-gradient-to-b from-black/15 via-black/40 to-black/82" />
+      </div>
+
       <form
         onSubmit={handleSubmit}
         noValidate
-        className="flex w-full flex-col gap-3.5 rounded-2xl border border-neutral-200/90 bg-white/95 p-4 shadow-[0_24px_80px_-28px_rgba(0,0,0,0.45)] backdrop-blur-xl sm:p-5 dark:border-white/10 dark:bg-neutral-950/75"
+        className="relative z-10 flex w-full flex-col gap-3 rounded-2xl border border-white/15 bg-black/72 p-4 text-white shadow-[0_24px_80px_rgba(0,0,0,0.75)] backdrop-blur-xl sm:gap-3.5 sm:p-5"
       >
-        {/* 1. Image Upload Zone */}
+        {/* Top Studio Bar & Engine Status Pill */}
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-neutral-300">
+            Portrait Studio
+          </span>
+
+          {engineStatus === "ready" ? (
+            <span
+              data-testid="engine-status-pill"
+              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/12 px-2.5 py-0.5 font-mono text-[11px] text-emerald-200"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              Engine Ready
+            </span>
+          ) : engineStatus === "waking" ? (
+            <button
+              type="button"
+              onClick={openWakeModal}
+              data-testid="engine-status-pill"
+              className="inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] text-amber-200 transition-colors hover:bg-amber-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70"
+            >
+              <span className="relative flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-400" />
+              </span>
+              Waking Engine (~{wakeEtaSec}s)
+            </button>
+          ) : engineStatus === "offline" ? (
+            <span
+              data-testid="engine-status-pill"
+              className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/40 bg-rose-500/15 px-2.5 py-0.5 font-mono text-[11px] text-rose-200"
+            >
+              <WifiOff className="h-3 w-3" aria-hidden="true" />
+              Offline
+            </span>
+          ) : (
+            <span
+              data-testid="engine-status-pill"
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-2.5 py-0.5 font-mono text-[11px] text-neutral-300"
+            >
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              Checking engine
+            </span>
+          )}
+        </div>
+
+        {/* 1. Photo Upload Dropzone + Compact Selected Thumbnail Strip */}
         <div className="flex flex-col gap-2">
-          <div className="compact-dropzone flex min-h-[205px] w-full items-center overflow-hidden rounded-xl border border-dashed border-neutral-200 bg-white sm:min-h-[232px] dark:border-white/12 dark:bg-black/80">
+          <div className="overflow-hidden rounded-xl border border-white/15 bg-black/55">
             <FileUpload key={uploadResetKey} onChange={handleFileUpload} />
           </div>
 
           {!selectedFile ? (
-            <p className="px-0.5 text-center font-mono text-[11px] tracking-wide text-neutral-500">
+            <p className="px-0.5 text-center font-mono text-[11px] tracking-wide text-neutral-300/90">
               Supports PNG, JPG, JPEG, WEBP, GIF, AVIF, HEIC, BMP, SVG
             </p>
           ) : (
-            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-neutral-200 bg-neutral-50/90 px-3 py-2 dark:border-white/10 dark:bg-neutral-900/70">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-white/15 bg-neutral-950/85 px-3 py-2">
               <div className="flex min-w-0 items-center gap-2.5">
-                <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-neutral-200 bg-black dark:border-white/15">
+                <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/20 bg-black">
                   {previewUrl && !previewFailed ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
@@ -261,25 +479,34 @@ export function UploadStudio() {
                 </div>
 
                 <div className="min-w-0">
-                  <p className="truncate text-xs font-medium text-neutral-900 dark:text-neutral-100">
+                  <p className="truncate text-xs font-medium text-white">
                     {selectedFile.name}
                   </p>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-neutral-300">
                     <span>
                       {formatCompactFileSize(selectedFile.size)}
                       {dimensions ? ` · ${dimensions.w}×${dimensions.h}` : ""}
                     </span>
+                    {isPreCutout ? (
+                      <span className="inline-flex items-center rounded border border-emerald-400/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-200">
+                        Pre-Cutout · Fast Path
+                      </span>
+                    ) : wasOptimized && optimizedFile ? (
+                      <span className="inline-flex items-center rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-200">
+                        Optimized · {formatCompactFileSize(optimizedFile.size)}
+                      </span>
+                    ) : null}
                     {cutoutPreview && (
                       <button
                         type="button"
                         onClick={() =>
                           setPreviewMode((m) =>
-                            m === "cutout" ? "original" : "cutout",
+                            m === "cutout" ? "original" : "cutout"
                           )
                         }
                         aria-pressed={previewMode === "cutout"}
                         aria-label="Toggle live cutout preview"
-                        className="inline-flex cursor-pointer items-center rounded border border-neutral-300 bg-white px-1.5 py-0.5 text-[10px] font-medium text-neutral-700 transition-colors hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 dark:border-white/15 dark:bg-black/60 dark:text-neutral-200 dark:hover:bg-white/10"
+                        className="inline-flex min-h-[26px] cursor-pointer items-center rounded border border-white/20 bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-neutral-100 transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
                       >
                         {previewMode === "cutout" ? "Cutout" : "Original"}
                       </button>
@@ -292,7 +519,7 @@ export function UploadStudio() {
                 <button
                   type="button"
                   onClick={handleChangePhotoClick}
-                  className="inline-flex min-h-[44px] items-center rounded-lg border border-neutral-200 bg-white px-3 text-xs font-medium text-neutral-700 transition-colors hover:border-neutral-300 hover:bg-neutral-100 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 sm:min-h-[34px] dark:border-white/15 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:border-white/25 dark:hover:bg-neutral-800 dark:hover:text-white dark:focus-visible:ring-neutral-600"
+                  className="inline-flex min-h-[44px] cursor-pointer items-center rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-medium text-neutral-100 transition-colors hover:border-white/35 hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:min-h-[36px]"
                 >
                   Change photo
                 </button>
@@ -300,7 +527,7 @@ export function UploadStudio() {
                   type="button"
                   onClick={handleClearFile}
                   aria-label="Remove selected photo"
-                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-transparent text-neutral-500 transition-colors hover:border-neutral-200 hover:bg-neutral-100 hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 sm:min-h-[34px] sm:min-w-[34px] dark:text-neutral-400 dark:hover:border-white/15 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 dark:focus-visible:ring-neutral-600"
+                  className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border border-transparent text-neutral-300 transition-colors hover:border-white/20 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:min-h-[36px] sm:min-w-[36px]"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -309,19 +536,18 @@ export function UploadStudio() {
           )}
         </div>
 
-        {/* 2. Name & Occasion Row (side-by-side on desktop for clean single-viewport fit) */}
+        {/* 2. Name & Occasion Row */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {/* Portrait / Recipient Name */}
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="recipient-name"
-                className="text-xs font-medium text-neutral-800 sm:text-sm dark:text-neutral-200"
+                className="text-xs font-medium text-neutral-200 sm:text-sm"
               >
                 Name
               </label>
               {recipientName.length >= 40 && (
-                <span className="font-mono text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
+                <span className="font-mono text-[11px] tabular-nums text-neutral-300">
                   {recipientName.length} / {MAX_NAME_LENGTH}
                 </span>
               )}
@@ -336,15 +562,14 @@ export function UploadStudio() {
               maxLength={MAX_NAME_LENGTH}
               autoComplete="name"
               required
-              className="h-11 w-full rounded-lg border border-neutral-200 bg-neutral-50/50 px-3 text-base text-neutral-950 placeholder:text-neutral-400 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 sm:h-10 sm:text-sm dark:border-white/10 dark:bg-black/70 dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
+              className="h-11 w-full rounded-lg border border-white/15 bg-black/70 px-3 text-base text-white placeholder:text-neutral-400 transition-colors focus:border-[#a5d8ff]/60 focus:bg-black/90 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/25 sm:h-10 sm:text-sm"
             />
           </div>
 
-          {/* Occasion / Reason */}
           <div className="flex flex-col gap-1">
             <label
               htmlFor="occasion-select"
-              className="text-xs font-medium text-neutral-800 sm:text-sm dark:text-neutral-200"
+              className="text-xs font-medium text-neutral-200 sm:text-sm"
             >
               Occasion / Reason
             </label>
@@ -354,17 +579,21 @@ export function UploadStudio() {
                 name="occasion"
                 value={occasion}
                 onChange={handleOccasionChange}
-                className="h-11 w-full cursor-pointer appearance-none rounded-lg border border-neutral-200 bg-neutral-50/50 pr-9 pl-3 text-base text-neutral-950 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 sm:h-10 sm:text-sm dark:border-white/10 dark:bg-black/70 dark:text-neutral-100 dark:focus:border-white/25 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
+                className="h-11 w-full cursor-pointer appearance-none rounded-lg border border-white/15 bg-black/70 pr-9 pl-3 text-base text-white transition-colors focus:border-[#a5d8ff]/60 focus:bg-black/90 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/25 sm:h-10 sm:text-sm"
               >
                 {OCCASION_OPTIONS.map((option) => (
-                  <option key={option} value={option}>
+                  <option
+                    key={option}
+                    value={option}
+                    className="bg-[#09090d] text-white"
+                  >
                     {option === "Custom" ? "Custom Note" : option}
                   </option>
                 ))}
               </select>
               <ChevronDown
                 aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2 text-neutral-500 dark:text-neutral-400"
+                className="pointer-events-none absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2 text-neutral-300"
               />
             </div>
           </div>
@@ -374,12 +603,10 @@ export function UploadStudio() {
         {trimmedName.length > 0 && (
           <p
             aria-live="polite"
-            className="-mt-1.5 break-all px-0.5 font-mono text-xs text-neutral-500 dark:text-neutral-400"
+            className="-mt-1.5 break-all px-0.5 font-mono text-xs text-neutral-300"
           >
             {hostLabel}/
-            <span className="font-medium text-neutral-900 dark:text-[#d8e0e8]">
-              {slugPreview}
-            </span>
+            <span className="font-medium text-[#a5d8ff]">{slugPreview}</span>
           </p>
         )}
 
@@ -406,10 +633,10 @@ export function UploadStudio() {
                   onChange={handleCustomReasonChange}
                   placeholder="Write your custom occasion or note (max 20 words)..."
                   aria-describedby="custom-reason-counter"
-                  className="w-full resize-none rounded-lg border border-neutral-200 bg-neutral-50/50 px-3 py-2 text-base leading-snug text-neutral-950 placeholder:text-neutral-400 transition-colors focus:border-neutral-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-neutral-900/10 sm:text-sm dark:border-white/10 dark:bg-black/70 dark:text-neutral-100 dark:placeholder:text-neutral-600 dark:focus:border-white/25 dark:focus:bg-neutral-950 dark:focus:ring-neutral-100/10"
+                  className="w-full resize-none rounded-lg border border-white/15 bg-black/70 px-3 py-2 text-base leading-snug text-white placeholder:text-neutral-400 transition-colors focus:border-[#a5d8ff]/60 focus:bg-black/90 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/25 sm:text-sm"
                 />
                 <div className="mt-1 flex items-center justify-between gap-2 px-0.5">
-                  <span className="text-[11px] text-neutral-500">
+                  <span className="text-[11px] text-neutral-300">
                     {customWordCount === MAX_CUSTOM_WORDS
                       ? "20-word maximum reached"
                       : "Displayed subtly on the living portrait"}
@@ -420,8 +647,8 @@ export function UploadStudio() {
                     className={cn(
                       "font-mono text-[11px] tabular-nums transition-colors",
                       isNearWordLimit
-                        ? "font-medium text-amber-600 dark:text-amber-400"
-                        : "text-neutral-500 dark:text-neutral-400",
+                        ? "font-medium text-amber-300"
+                        : "text-neutral-300"
                     )}
                   >
                     {customWordCount} / {MAX_CUSTOM_WORDS} words
@@ -436,11 +663,11 @@ export function UploadStudio() {
         {submitError && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-2.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+            className="flex items-center justify-between gap-2.5 rounded-xl border border-rose-400/40 bg-rose-500/15 px-3 py-2 text-xs text-rose-100"
           >
             <div className="flex min-w-0 items-start gap-2">
               <AlertCircle
-                className="mt-0.5 h-4 w-4 shrink-0"
+                className="mt-0.5 h-4 w-4 shrink-0 text-rose-300"
                 aria-hidden="true"
               />
               <span className="min-w-0 break-words">{submitError}</span>
@@ -448,8 +675,8 @@ export function UploadStudio() {
             {canSubmit && (
               <button
                 type="button"
-                onClick={triggerSubmit}
-                className="shrink-0 cursor-pointer rounded-md border border-red-500/40 bg-red-500/15 px-2.5 py-1 text-[11px] font-medium text-red-800 transition-colors hover:bg-red-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 dark:text-red-100"
+                onClick={() => void triggerSubmit()}
+                className="min-h-[34px] shrink-0 cursor-pointer rounded-md border border-rose-300/45 bg-rose-500/25 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-rose-500/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
               >
                 Try Again
               </button>
@@ -457,17 +684,31 @@ export function UploadStudio() {
           </div>
         )}
 
-        {/* 3. Primary Action Button */}
+        {/* Primary CTA */}
         <button
           type="submit"
-          disabled={!canSubmit}
-          className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent bg-neutral-950 px-4 text-sm font-medium text-white transition-colors hover:bg-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900 focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:cursor-not-allowed disabled:border-neutral-200 disabled:bg-neutral-100 disabled:text-neutral-400 dark:bg-[#d8e0e8] dark:text-neutral-950 dark:hover:bg-white dark:focus-visible:ring-neutral-200 dark:focus-visible:ring-offset-neutral-950 dark:disabled:border-white/10 dark:disabled:bg-neutral-900 dark:disabled:text-neutral-500"
+          disabled={!canSubmit || isPreparing || isTransitionBusy}
+          aria-busy={isPreparing || isTransitionBusy}
+          className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent bg-[#e2e8f0] px-4 text-sm font-medium text-neutral-950 transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/10 disabled:text-neutral-400"
         >
-          <span>Convert to Living ASCII →</span>
+          {isPreparing ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              <span>Preparing photo…</span>
+            </>
+          ) : isTransitionBusy ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              <span>Converting…</span>
+            </>
+          ) : (
+            <span>Convert to Living ASCII →</span>
+          )}
         </button>
 
-        <p className="-mt-1 text-center font-mono text-[10.5px] leading-snug text-neutral-500 dark:text-neutral-500">
-          Photos are processed temporarily &amp; deleted immediately · Your ASCII link stays permanent
+        <p className="text-center text-[11px] leading-tight text-neutral-300/85">
+          Photos are processed temporarily &amp; deleted immediately · Your ASCII
+          link stays permanent
         </p>
       </form>
     </section>
