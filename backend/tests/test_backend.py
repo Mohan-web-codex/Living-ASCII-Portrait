@@ -78,49 +78,126 @@ def test_health_endpoint(client: TestClient) -> None:
     assert body["pillow"] is True
     assert body["numpy"] is True
     assert body["engineVersion"] == 4
+    assert body["phase"] in ("starting_db", "loading_models", "ready")
+    assert isinstance(body["dbReady"], bool)
+    assert body["dbError"] is None or isinstance(body["dbError"], str)
     assert isinstance(body["modelsReady"], bool)
+    assert isinstance(body["uptimeMs"], int) and body["uptimeMs"] >= 0
 
 
 def test_health_endpoint_non_blocking_during_warmup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """GET /api/health must respond immediately without blocking on DB init or CV model warmup."""
+    """GET /api/health must respond immediately without blocking and report live transitions across phases."""
     import threading
     import time
 
     from app import main as main_mod
     from app.storage import PortraitStorage
 
-    release_warmup = threading.Event()
-    warming_entered = threading.Event()
+    release_db = threading.Event()
+    release_models = threading.Event()
+    models_done = threading.Event()
+    models_ready_flag = False
 
-    def _slow_warmup() -> None:
-        warming_entered.set()
-        release_warmup.wait(timeout=3.0)
+    def _gated_warmup() -> None:
+        nonlocal models_ready_flag
+        release_models.wait(timeout=3.0)
+        models_ready_flag = True
+        models_done.set()
 
     db_file = tmp_path / "fast_health.db"
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("PORTRAIT_DB_PATH", str(db_file))
     test_storage = PortraitStorage(database_url=None, sqlite_path=db_file)
-    monkeypatch.setattr(test_storage, "init_db", lambda: release_warmup.wait(timeout=3.0))
+    real_init_db = test_storage.init_db
+
+    def _gated_init_db() -> None:
+        release_db.wait(timeout=3.0)
+        real_init_db()
+
+    monkeypatch.setattr(test_storage, "init_db", _gated_init_db)
     monkeypatch.setattr(main_mod, "storage", test_storage)
-    monkeypatch.setattr(main_mod, "warmup_vision_models", _slow_warmup)
-    monkeypatch.setattr(main_mod, "are_vision_models_ready", lambda: False)
+    monkeypatch.setattr(main_mod, "warmup_vision_models", _gated_warmup)
+    monkeypatch.setattr(main_mod, "are_vision_models_ready", lambda: models_ready_flag)
 
     try:
         t0 = time.perf_counter()
         with TestClient(main_mod.app) as fast_client:
-            res = fast_client.get("/api/health")
+            # Phase 1: DB init still waiting -> starting_db
+            res1 = fast_client.get("/api/health")
             elapsed = time.perf_counter() - t0
-            assert res.status_code == 200
-            body = res.json()
-            assert body["status"] == "ok"
-            assert body["engineVersion"] == 4
-            assert body["modelsReady"] is False
-            assert body["vision"] in ("mediapipe", "opencv")
+            assert res1.status_code == 200
+            b1 = res1.json()
+            assert b1["status"] == "ok"
+            assert b1["phase"] == "starting_db"
+            assert b1["dbReady"] is False
+            assert b1["modelsReady"] is False
+            assert b1["dbError"] is None
+            assert isinstance(b1["uptimeMs"], int) and b1["uptimeMs"] >= 0
             assert elapsed < 0.35, f"Startup + /api/health blocked for {elapsed:.3f}s"
+
+            # Phase 2: Release DB, keep vision models gated -> loading_models
+            release_db.set()
+            for _ in range(40):
+                if test_storage.is_ready:
+                    break
+                time.sleep(0.02)
+            res2 = fast_client.get("/api/health")
+            b2 = res2.json()
+            assert b2["dbReady"] is True
+            assert b2["modelsReady"] is False
+            assert b2["phase"] == "loading_models"
+
+            # Phase 3: Release vision models -> ready
+            release_models.set()
+            models_done.wait(timeout=2.0)
+            res3 = fast_client.get("/api/health")
+            b3 = res3.json()
+            assert b3["dbReady"] is True
+            assert b3["modelsReady"] is True
+            assert b3["phase"] == "ready"
+            assert b3["uptimeMs"] >= b1["uptimeMs"]
     finally:
-        release_warmup.set()
+        release_db.set()
+        release_models.set()
+
+
+def test_health_endpoint_sanitizes_db_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Any database init failure must scrub URL credentials in dbError and keep phase='starting_db'."""
+    from app import main as main_mod
+    from app.storage import PortraitStorage
+
+    broken = PortraitStorage(
+        database_url="postgresql://admin:supersecret@db.internal:5432/prod",
+        sqlite_path=tmp_path / "unused.db",
+    )
+    monkeypatch.setattr(broken, "_with_pg_conn", lambda _fn: (_ for _ in ()).throw(
+        RuntimeError("connect failed: postgresql://admin:supersecret@db.internal:5432/prod")
+    ))
+    monkeypatch.setattr(main_mod, "storage", broken)
+    monkeypatch.setattr(main_mod, "warmup_vision_models", lambda: None)
+
+    try:
+        broken.init_db()
+    except RuntimeError:
+        pass
+
+    assert broken.is_ready is False
+    assert broken.last_error is not None
+    assert "supersecret" not in broken.last_error
+    assert "***" in broken.last_error
+
+    with TestClient(main_mod.app) as err_client:
+        res = err_client.get("/api/health")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["dbReady"] is False
+        assert body["phase"] == "starting_db"
+        assert body["dbError"] is not None
+        assert "supersecret" not in body["dbError"]
 
 
 @pytest.mark.parametrize(

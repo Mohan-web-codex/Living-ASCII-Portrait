@@ -9,6 +9,8 @@ from collections import deque
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 
+SERVER_BOOT_MONO = time.monotonic()
+
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 
@@ -107,16 +109,21 @@ def _extract_client_ip(request: Request) -> str:
 
 storage = PortraitStorage()
 rate_limiter = SlidingWindowRateLimiter()
+_STATE_LOCK = threading.Lock()
+_WARMUP_COMPLETED = False
 
 
 def _background_startup(target_storage: PortraitStorage) -> None:
     """Initialize DB schema and CV models in background so /api/health stays instant (<50ms)."""
+    global _WARMUP_COMPLETED
     try:
         target_storage.init_db()
     except Exception:
         pass
     try:
         warmup_vision_models()
+        with _STATE_LOCK:
+            _WARMUP_COMPLETED = True
     except Exception:
         pass
 
@@ -180,14 +187,27 @@ def root_status() -> dict[str, Any]:
 @app.get("/api/health", response_model=HealthResponse)
 def health_check(response: Response) -> HealthResponse:
     response.headers["Cache-Control"] = "no-store, max-age=0"
+    db_ready = storage.is_ready
+    models_ready = are_vision_models_ready()
+    if not db_ready:
+        phase = "starting_db"
+    elif not models_ready:
+        phase = "loading_models"
+    else:
+        phase = "ready"
+    uptime_ms = max(0, int((time.monotonic() - SERVER_BOOT_MONO) * 1000))
     return HealthResponse(
         status="ok",
+        phase=phase,
+        dbReady=db_ready,
+        dbError=storage.last_error,
+        modelsReady=models_ready,
+        uptimeMs=uptime_ms,
         storage=storage.backend_kind,
         vision=peek_vision_backend(),
         pillow=bool(PIL.__version__),
         numpy=bool(np.__version__),
         engineVersion=4,
-        modelsReady=are_vision_models_ready(),
     )
 
 

@@ -34,11 +34,20 @@ class PortraitStorage:
         )
         self._init_lock = threading.Lock()
         self._initialized = False
+        self._last_error: Optional[str] = None
         self._pg_pool: queue.LifoQueue[Any] = queue.LifoQueue(maxsize=4)
 
     @property
     def backend_kind(self) -> str:
         return "postgres" if self.database_url else "sqlite"
+
+    @property
+    def is_ready(self) -> bool:
+        return self._initialized
+
+    @property
+    def last_error(self) -> Optional[str]:
+        return self._last_error
 
     def close_pool(self) -> None:
         while True:
@@ -112,38 +121,47 @@ class PortraitStorage:
         with self._init_lock:
             if self._initialized:
                 return
-            if self.database_url:
-                if psycopg is None:
-                    raise RuntimeError("psycopg is required when DATABASE_URL is configured.")
-                schema_sql = (BACKEND_ROOT / "schema.sql").read_text(encoding="utf-8")
+            try:
+                if self.database_url:
+                    if psycopg is None:
+                        raise RuntimeError("psycopg is required when DATABASE_URL is configured.")
+                    schema_sql = (BACKEND_ROOT / "schema.sql").read_text(encoding="utf-8")
 
-                def _apply_schema(conn: Any) -> None:
-                    with conn.cursor() as cur:
-                        cur.execute(schema_sql)
+                    def _apply_schema(conn: Any) -> None:
+                        with conn.cursor() as cur:
+                            cur.execute(schema_sql)
 
-                self._with_pg_conn(_apply_schema)
-                self._initialized = True
-                return
+                    self._with_pg_conn(_apply_schema)
+                    self._last_error = None
+                    self._initialized = True
+                    return
 
-            self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
-            with sqlite3.connect(self.sqlite_path) as conn:
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS portraits (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        slug TEXT NOT NULL UNIQUE,
-                        recipient_name TEXT NOT NULL,
-                        occasion TEXT NOT NULL,
-                        custom_reason TEXT,
-                        portrait_data TEXT NOT NULL,
-                        view_count INTEGER NOT NULL DEFAULT 0,
-                        created_at TEXT NOT NULL
+                self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+                with sqlite3.connect(self.sqlite_path) as conn:
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS portraits (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            slug TEXT NOT NULL UNIQUE,
+                            recipient_name TEXT NOT NULL,
+                            occasion TEXT NOT NULL,
+                            custom_reason TEXT,
+                            portrait_data TEXT NOT NULL,
+                            view_count INTEGER NOT NULL DEFAULT 0,
+                            created_at TEXT NOT NULL
+                        )
+                        """
                     )
-                    """
-                )
-                conn.execute("CREATE INDEX IF NOT EXISTS idx_portraits_slug ON portraits (slug)")
-                conn.commit()
-            self._initialized = True
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_portraits_slug ON portraits (slug)")
+                    conn.commit()
+                self._last_error = None
+                self._initialized = True
+            except Exception as exc:
+                import re
+
+                raw_msg = str(exc).strip().splitlines()[0] if str(exc).strip() else exc.__class__.__name__
+                self._last_error = re.sub(r"://[^/@\s]+@", "://***@", raw_msg)[:140]
+                raise
 
     def create_portrait(
         self,

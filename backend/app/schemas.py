@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import secrets
 import unicodedata
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 from pydantic import BaseModel
 
 MAX_NAME_LENGTH = 50
@@ -104,14 +104,21 @@ def validate_portrait_metadata(
     return clean_name, clean_occasion, clean_custom
 
 
+HealthPhase = Literal["starting_db", "loading_models", "ready"]
+
+
 class HealthResponse(BaseModel):
     status: str
+    phase: HealthPhase = "starting_db"
+    dbReady: bool = False
+    dbError: Optional[str] = None
+    modelsReady: bool = False
+    uptimeMs: int = 0
     storage: str
     vision: str
     pillow: bool
     numpy: bool
     engineVersion: int = 4
-    modelsReady: bool = False
 
 
 class PortraitResponse(BaseModel):
