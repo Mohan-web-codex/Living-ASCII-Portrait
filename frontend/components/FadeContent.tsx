@@ -32,19 +32,16 @@ export function FadeContent({
   style,
 }: FadeContentProps) {
   const [visible, setVisible] = useState(false);
-  const [reduced, setReduced] = useState(() =>
-    typeof window !== "undefined"
-      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      : false,
-  );
+  const [reduced, setReduced] = useState(false);
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     const sync = () => setReduced(mq.matches);
-    sync();
+    const rafSync = requestAnimationFrame(sync);
     mq.addEventListener("change", sync);
     const raf = requestAnimationFrame(() => setVisible(true));
     return () => {
+      cancelAnimationFrame(rafSync);
       cancelAnimationFrame(raf);
       mq.removeEventListener("change", sync);
     };

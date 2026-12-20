@@ -11,6 +11,7 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
+import { useFeedback } from "@/components/FeedbackToast";
 import {
   LivingAsciiCanvas,
   type GyroStatus,
@@ -125,7 +126,7 @@ export function PortraitViewer({
     let cancelled = false;
 
     const loadPortrait = async () => {
-      const cached = consumeCachedPortrait(slug);
+      const cached = consumeCachedPortrait(slug, true);
       if (cached) {
         if (!cancelled) {
           setRecord(cached);
@@ -170,12 +171,19 @@ export function PortraitViewer({
     notifyPortraitMounted(slug);
   }, [notifyPortraitMounted, slug]);
 
+  const { pushToast } = useFeedback();
   const handleSelectTheme = useCallback(
     (nextTheme: PaletteTheme) => {
       setTheme(nextTheme);
       const label =
         THEME_OPTIONS.find((opt) => opt.id === nextTheme)?.label ?? nextTheme;
-      announce(`Theme set to ${label}`);
+      pushToast({
+        id: "viewer-theme-toast",
+        variant: "info",
+        title: `Theme: ${label}`,
+        description: "Palette applied to live portrait and share URL.",
+        durationMs: 2600,
+      });
       if (typeof window !== "undefined") {
         const url = new URL(window.location.href);
         if (nextTheme === "silver") {
@@ -186,7 +194,7 @@ export function PortraitViewer({
         window.history.replaceState(null, "", url.toString());
       }
     },
-    [announce],
+    [pushToast],
   );
 
   const handleRequestGyroPermission = async () => {
@@ -229,10 +237,16 @@ export function PortraitViewer({
       textarea.remove();
     }
     setCopied(true);
-    announce("Link copied");
+    pushToast({
+      id: "viewer-copy-toast",
+      variant: "success",
+      title: "Portrait link copied",
+      description: shareUrl,
+      durationMs: 3000,
+    });
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
-  }, [announce, record, theme]);
+  }, [pushToast, record, theme]);
 
   const handleReplay = useCallback(() => {
     setPaused(false);
@@ -247,8 +261,13 @@ export function PortraitViewer({
     setIntroBlockingPortrait(true);
     setIntroOpen(true);
     canvasHandleRef.current?.replay();
-    announce("Replaying occasion greeting");
-  }, [announce]);
+    pushToast({
+      id: "viewer-replay-greeting",
+      variant: "info",
+      title: "Replaying occasion greeting",
+      durationMs: 2400,
+    });
+  }, [pushToast]);
 
   const handleSavePng = useCallback(async () => {
     if (!record) return;
@@ -257,11 +276,23 @@ export function PortraitViewer({
       await canvasHandleRef.current?.exportPng(
         record.slug || record.recipientName,
       );
-      announce("PNG saved");
+      pushToast({
+        id: "viewer-save-png",
+        variant: "success",
+        title: "PNG snapshot downloaded",
+        description: "Clean monochrome frame saved without cursor or HUD overlays.",
+      });
+    } catch {
+      pushToast({
+        id: "viewer-save-png-error",
+        variant: "error",
+        title: "Could not export PNG",
+        description: "Please try saving again once the portrait settles.",
+      });
     } finally {
       setTimeout(() => setExportingPng(false), 180);
     }
-  }, [announce, record]);
+  }, [pushToast, record]);
 
   // Dismiss popover on Esc / outside click
   useEffect(() => {

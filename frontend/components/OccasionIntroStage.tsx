@@ -47,31 +47,12 @@ export function OccasionIntroStage({
   onStartPortraitReveal,
   onComplete,
 }: OccasionIntroStageProps) {
-  const [isMobile, setIsMobile] = useState<boolean>(() =>
-    typeof window !== "undefined" ? window.innerWidth < 640 : false,
-  );
-  const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
-    typeof window !== "undefined"
-      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      : false,
-  );
+  const [isMobile, setIsMobile] = useState<boolean>(false);
+  const [reducedMotion, setReducedMotion] = useState<boolean>(false);
 
-  const [phase, setPhase] = useState<StagePhase>(() =>
-    typeof window !== "undefined" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      ? "docked"
-      : "phaseA",
-  );
-  const [artVisible, setArtVisible] = useState<boolean>(
-    () =>
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-  );
-  const [ctaVisible, setCtaVisible] = useState<boolean>(
-    () =>
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-  );
+  const [phase, setPhase] = useState<StagePhase>("phaseA");
+  const [artVisible, setArtVisible] = useState<boolean>(false);
+  const [ctaVisible, setCtaVisible] = useState<boolean>(false);
   const [rippleKey, setRippleKey] = useState(0);
 
   const exitDispatchedRef = useRef(false);
@@ -90,13 +71,24 @@ export function OccasionIntroStage({
 
   useEffect(() => {
     const updateViewport = () => setIsMobile(window.innerWidth < 640);
-    updateViewport();
-    window.addEventListener("resize", updateViewport);
-
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const onMq = () => setReducedMotion(mq.matches);
+    const syncMotion = (matches: boolean) => {
+      setReducedMotion(matches);
+      if (matches) {
+        setPhase("docked");
+        setArtVisible(true);
+        setCtaVisible(true);
+      }
+    };
+    const rafInit = window.requestAnimationFrame(() => {
+      updateViewport();
+      syncMotion(mq.matches);
+    });
+    window.addEventListener("resize", updateViewport);
+    const onMq = () => syncMotion(mq.matches);
     mq.addEventListener("change", onMq);
     return () => {
+      window.cancelAnimationFrame(rafInit);
       window.removeEventListener("resize", updateViewport);
       mq.removeEventListener("change", onMq);
     };
