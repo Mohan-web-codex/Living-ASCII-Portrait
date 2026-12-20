@@ -13,13 +13,12 @@ import {
   AsciiConversionLoader,
   type LoaderPhase,
 } from "@/components/AsciiConversionLoader";
-import { BackendWakeModal } from "@/components/BackendWakeModal";
 import { FeedbackProvider, useFeedback } from "@/components/FeedbackToast";
 import {
   initEngineHealthMonitor,
   markEngineConversionSucceeded,
   notifyColdStartEncountered,
-  subscribeEngineAwake,
+  probeEngineHealth,
 } from "@/lib/engine-health";
 import { optimizeImageForUpload } from "@/lib/image-optimize";
 import type { PortraitRecord, PortraitUploadPayload } from "@/types/portrait";
@@ -33,6 +32,7 @@ interface TransitionState {
   previewUrl: string | null;
   fileName: string;
   recipientName: string;
+  wakingServer: boolean;
 }
 
 interface PortraitTransitionContextValue {
@@ -48,7 +48,6 @@ interface PortraitTransitionContextValue {
   notifyPortraitMounted: (slug: string) => void;
   isWaitingForEntrance: (slug: string) => boolean;
   subscribeEntranceStart: (cb: () => void) => () => void;
-  openWakeModal: () => void;
   isBusy: boolean;
 }
 
@@ -56,11 +55,27 @@ const PortraitTransitionContext =
   createContext<PortraitTransitionContextValue | null>(null);
 
 const CACHE_KEY_PREFIX = "living_ascii_portrait:";
-const COLD_START_THRESHOLD_MS = 5000;
+const WAKE_RETRY_WINDOW_MS = 75_000;
+const HEALTH_POLL_INTERVAL_MS = 3_000;
 
 function easeInOutQuad(t: number): number {
   const x = Math.max(0, Math.min(1, t));
   return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+}
+
+function abortableSleep(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function PortraitTransitionInner({
@@ -79,11 +94,8 @@ function PortraitTransitionInner({
     previewUrl: null,
     fileName: "",
     recipientName: "",
+    wakingServer: false,
   });
-
-  const [wakeOpen, setWakeOpen] = useState(false);
-  const [autoResumeEnabled, setAutoResumeEnabled] = useState(true);
-  const [hasQueuedUpload, setHasQueuedUpload] = useState(false);
 
   const memoryCacheRef = useRef<Map<string, PortraitRecord>>(new Map());
   const loaderPreviewUrlRef = useRef<string | null>(null);
@@ -95,47 +107,15 @@ function PortraitTransitionInner({
   const waitingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const navSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const wakePendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const stageRef = useRef<TransitionStage>("idle");
-  const wakeOpenRef = useRef<boolean>(false);
-  const autoResumeRef = useRef<boolean>(true);
-  const autoResumedGuardRef = useRef<boolean>(false);
-  const pendingSubmissionRef = useRef<{
-    payload: PortraitUploadPayload;
-    previewUrl: string | null;
-    onError: (message: string) => void;
-  } | null>(null);
 
   useEffect(() => {
     stageRef.current = state.stage;
   }, [state.stage]);
 
   useEffect(() => {
-    wakeOpenRef.current = wakeOpen;
-  }, [wakeOpen]);
-
-  useEffect(() => {
-    autoResumeRef.current = autoResumeEnabled;
-  }, [autoResumeEnabled]);
-
-  useEffect(() => {
     initEngineHealthMonitor();
-  }, []);
-
-  const maybeNotifyDesktop = useCallback((title: string, body: string) => {
-    if (
-      typeof document !== "undefined" &&
-      document.hidden &&
-      typeof Notification !== "undefined" &&
-      Notification.permission === "granted"
-    ) {
-      try {
-        new Notification(title, { body });
-      } catch {
-        // ignore browser notification restriction
-      }
-    }
   }, []);
 
   const revokeLoaderPreview = useCallback(() => {
@@ -161,10 +141,6 @@ function PortraitTransitionInner({
     if (navSafetyTimerRef.current) {
       clearTimeout(navSafetyTimerRef.current);
       navSafetyTimerRef.current = null;
-    }
-    if (wakePendingTimerRef.current) {
-      clearTimeout(wakePendingTimerRef.current);
-      wakePendingTimerRef.current = null;
     }
   }, []);
 
@@ -195,7 +171,7 @@ function PortraitTransitionInner({
     }
     setState((prev) =>
       prev.stage !== "idle" && prev.stage !== "revealing"
-        ? { ...prev, stage: "revealing", progress: 100 }
+        ? { ...prev, stage: "revealing", progress: 100, wakingServer: false }
         : prev,
     );
   }, []);
@@ -214,15 +190,18 @@ function PortraitTransitionInner({
 
     if (stageRef.current === "navigating") {
       if (readySignaledRef.current) {
-        // Canvas already painted 2 rAF frames + fonts ready -> dissolve immediately
         beginReveal();
       } else {
         setState((prev) =>
           prev.stage === "navigating"
-            ? { ...prev, stage: "waitingForCanvas", progress: 100 }
+            ? {
+                ...prev,
+                stage: "waitingForCanvas",
+                progress: 100,
+                wakingServer: false,
+              }
             : prev,
         );
-        // 3s safety fallback strictly inside waitingForCanvas after route has already switched
         waitingTimeoutRef.current = setTimeout(() => {
           beginReveal();
         }, 3000);
@@ -294,6 +273,7 @@ function PortraitTransitionInner({
       previewUrl: null,
       fileName: "",
       recipientName: "",
+      wakingServer: false,
     });
   }, [releaseEntrance, revokeLoaderPreview]);
 
@@ -306,14 +286,6 @@ function PortraitTransitionInner({
       cleanupTimers();
       revokeLoaderPreview();
       abortRef.current?.abort();
-      pendingSubmissionRef.current = {
-        payload,
-        previewUrl: _previewUrl,
-        onError,
-      };
-      setHasQueuedUpload(true);
-      autoResumedGuardRef.current = false;
-      setWakeOpen(false);
 
       const ownedPreviewUrl = URL.createObjectURL(payload.file);
       loaderPreviewUrlRef.current = ownedPreviewUrl;
@@ -329,6 +301,7 @@ function PortraitTransitionInner({
       ).matches;
       const minShowcaseMs = reducedMotion ? 220 : 900;
       const requestStartedWallMs = Date.now();
+      const wakeDeadlineMs = requestStartedWallMs + WAKE_RETRY_WINDOW_MS;
       const startedAt = performance.now();
       let lastNow = startedAt;
 
@@ -340,14 +313,6 @@ function PortraitTransitionInner({
       let finishStartProgress = 0;
       let completingDispatched = false;
 
-      wakePendingTimerRef.current = setTimeout(() => {
-        if (apiDone || apiFailed || controller.signal.aborted) return;
-        notifyColdStartEncountered({
-          requestStartedAtMs: requestStartedWallMs,
-        });
-        setWakeOpen(true);
-      }, COLD_START_THRESHOLD_MS);
-
       setState({
         stage: "uploading",
         progress: 0,
@@ -355,6 +320,7 @@ function PortraitTransitionInner({
         previewUrl: ownedPreviewUrl,
         fileName: payload.file.name,
         recipientName: payload.recipientName,
+        wakingServer: false,
       });
 
       const tick = (now: number) => {
@@ -366,10 +332,6 @@ function PortraitTransitionInner({
         const elapsedSec = elapsedMs * 0.001;
 
         if (!apiDone || elapsedMs < minShowcaseMs) {
-          // Balanced slow-to-fast progressive curve:
-          // 0.0s - 0.9s: smooth calm start (0% -> ~38%)
-          // 0.9s - 2.2s: accelerating glide (~38% -> ~72%)
-          // > 2.2s: continuous smooth momentum creep toward 97% (never freezes on cold starts)
           let targetPct: number;
           if (elapsedSec <= 0.9) {
             const t1 = Math.max(0, Math.min(1, elapsedSec / 0.9));
@@ -404,7 +366,6 @@ function PortraitTransitionInner({
           router.prefetch(`/${apiResult.slug}`);
         }
 
-        // Smooth easeInOutQuad acceleration from currentPct -> 100% over ~360ms
         const rampDur = reducedMotion ? 110 : 360;
         const rampP = Math.min(1, (now - finishStartedAt) / rampDur);
         const eased = easeInOutQuad(rampP);
@@ -415,6 +376,7 @@ function PortraitTransitionInner({
           stage: "completing",
           progress: pct,
           elapsedMs,
+          wakingServer: false,
         }));
 
         if (rampP < 1) {
@@ -429,9 +391,9 @@ function PortraitTransitionInner({
               ...prev,
               stage: "navigating",
               progress: 100,
+              wakingServer: false,
             }));
             router.push(`/${slug}`);
-            // Last-resort safety if client navigation took > 4.5s without pathname updating
             navSafetyTimerRef.current = setTimeout(() => {
               if (
                 stageRef.current === "navigating" &&
@@ -448,53 +410,100 @@ function PortraitTransitionInner({
       progressRafRef.current = requestAnimationFrame(tick);
 
       void (async () => {
+        const waitUntilBackendReady = async (httpStatus?: number): Promise<boolean> => {
+          setState((prev) =>
+            prev.stage === "uploading" ? { ...prev, wakingServer: true } : prev,
+          );
+          notifyColdStartEncountered({
+            requestStartedAtMs: requestStartedWallMs,
+            httpStatus: httpStatus || 503,
+            reason: httpStatus === 504 ? "timeout" : "bad_gateway",
+          });
+
+          while (Date.now() < wakeDeadlineMs && !controller.signal.aborted) {
+            const slept = await abortableSleep(
+              HEALTH_POLL_INTERVAL_MS,
+              controller.signal,
+            );
+            if (!slept || controller.signal.aborted) return false;
+            if (typeof navigator !== "undefined" && !navigator.onLine) {
+              return false;
+            }
+            const health = await probeEngineHealth();
+            if (health.reachable && health.dbReady) {
+              return true;
+            }
+          }
+          return false;
+        };
+
         try {
           const uploadFile = await optimizeImageForUpload(payload.file);
           if (controller.signal.aborted) return;
 
-          const formData = new FormData();
-          formData.append("file", uploadFile);
-          formData.append("recipientName", payload.recipientName);
-          formData.append("occasion", payload.occasion);
-          if (payload.customReason) {
-            formData.append("customReason", payload.customReason);
-          }
+          const buildFormData = () => {
+            const fd = new FormData();
+            fd.append("file", uploadFile);
+            fd.append("recipientName", payload.recipientName);
+            fd.append("occasion", payload.occasion);
+            if (payload.customReason) {
+              fd.append("customReason", payload.customReason);
+            }
+            return fd;
+          };
 
-          const res = await fetch("/api/portraits", {
-            method: "POST",
-            body: formData,
-            cache: "no-store",
-            signal: controller.signal,
-          });
-          const data = await res.json().catch(() => null);
-          const coldHeader = res.headers.get("X-Cold-Start") === "1";
-          const codeStr =
-            data && typeof data.code === "string" ? data.code : "";
-          const isWakingStatus =
-            [502, 503, 504].includes(res.status) ||
-            coldHeader ||
-            codeStr === "BACKEND_WAKING";
+          let record: PortraitRecord | null = null;
 
-          if (!res.ok || !data || !data.slug) {
-            if (isWakingStatus && !controller.signal.aborted) {
-              apiFailed = true;
-              cleanupTimers();
-              revokeLoaderPreview();
-              setState({
-                stage: "idle",
-                progress: 0,
-                elapsedMs: 0,
-                previewUrl: null,
-                fileName: "",
-                recipientName: "",
+          while (!record && !controller.signal.aborted) {
+            let res: Response;
+            try {
+              res = await fetch("/api/portraits", {
+                method: "POST",
+                body: buildFormData(),
+                cache: "no-store",
+                signal: controller.signal,
               });
-              notifyColdStartEncountered({
-                requestStartedAtMs: requestStartedWallMs,
-                httpStatus: res.status || 502,
-                reason: res.status === 504 ? "timeout" : "bad_gateway",
-              });
-              setWakeOpen(true);
-              return;
+            } catch (fetchErr: unknown) {
+              if (controller.signal.aborted) return;
+              const online =
+                typeof navigator === "undefined" ? true : navigator.onLine;
+              if (!online) throw fetchErr;
+              const ready = await waitUntilBackendReady(502);
+              if (!ready) {
+                throw new Error(
+                  "The ASCII server took too long to wake up. Please try again.",
+                );
+              }
+              continue;
+            }
+
+            const data = await res.json().catch(() => null);
+            const coldHeader = res.headers.get("X-Cold-Start") === "1";
+            const codeStr =
+              data && typeof data.code === "string" ? data.code : "";
+            const isWakingStatus =
+              [502, 503, 504].includes(res.status) ||
+              coldHeader ||
+              codeStr === "BACKEND_WAKING";
+
+            if (res.ok && data && data.slug) {
+              record = data as PortraitRecord;
+              break;
+            }
+
+            if (isWakingStatus && Date.now() < wakeDeadlineMs) {
+              const ready = await waitUntilBackendReady(res.status);
+              if (controller.signal.aborted) return;
+              if (!ready) {
+                const detail =
+                  data && typeof data.detail === "string"
+                    ? data.detail
+                    : "The ASCII server took too long to wake up. Please try again.";
+                const err = new Error(detail) as Error & { status?: number };
+                err.status = res.status;
+                throw err;
+              }
+              continue;
             }
 
             const detail =
@@ -506,28 +515,9 @@ function PortraitTransitionInner({
             throw err;
           }
 
-          if (wakePendingTimerRef.current) {
-            clearTimeout(wakePendingTimerRef.current);
-            wakePendingTimerRef.current = null;
-          }
-          if (wakeOpenRef.current) {
-            setWakeOpen(false);
-            maybeNotifyDesktop(
-              "Living ASCII portrait ready",
-              `Portrait for ${payload.recipientName} is ready.`
-            );
-            pushToast({
-              id: "wake-upload-success",
-              variant: "success",
-              title: "Engine online",
-              description: "Your portrait finished converting.",
-            });
-          }
-          markEngineConversionSucceeded();
-          pendingSubmissionRef.current = null;
-          setHasQueuedUpload(false);
+          if (!record || controller.signal.aborted) return;
 
-          const record = data as PortraitRecord;
+          markEngineConversionSucceeded();
           memoryCacheRef.current.set(record.slug, record);
           try {
             window.sessionStorage.setItem(
@@ -552,35 +542,21 @@ function PortraitTransitionInner({
             previewUrl: null,
             fileName: "",
             recipientName: "",
+            wakingServer: false,
           });
 
           const online =
             typeof navigator === "undefined" ? true : navigator.onLine;
-          const isNetworkError =
-            err instanceof TypeError ||
-            (err instanceof Error &&
-              /failed to fetch|network/i.test(err.message));
-
-          if (isNetworkError && online) {
-            notifyColdStartEncountered({
-              requestStartedAtMs: requestStartedWallMs,
-              httpStatus: 502,
-              reason: "network_error",
-            });
-            setWakeOpen(true);
-            return;
-          }
-
-          pendingSubmissionRef.current = null;
-          setHasQueuedUpload(false);
-          const message =
-            err instanceof Error
+          const message = !online
+            ? "You appear to be offline — reconnect and try again."
+            : err instanceof Error
               ? err.message
               : "Something went wrong converting your portrait. Please try again.";
           const status =
             err && typeof (err as { status?: unknown }).status === "number"
               ? (err as { status: number }).status
               : 0;
+
           pushToast({
             id: "conversion-error-toast",
             variant: status === 429 ? "warning" : "error",
@@ -596,81 +572,8 @@ function PortraitTransitionInner({
         }
       })();
     },
-    [
-      beginReveal,
-      cleanupTimers,
-      maybeNotifyDesktop,
-      pushToast,
-      revokeLoaderPreview,
-      router,
-    ],
+    [beginReveal, cleanupTimers, pushToast, revokeLoaderPreview, router],
   );
-
-  // Single-flight auto-resume when engine health poller observes reachable && dbReady
-  useEffect(() => {
-    return subscribeEngineAwake(() => {
-      const saved = pendingSubmissionRef.current;
-      if (
-        !saved ||
-        !autoResumeRef.current ||
-        autoResumedGuardRef.current ||
-        stageRef.current !== "idle"
-      ) {
-        return;
-      }
-      autoResumedGuardRef.current = true;
-      setWakeOpen(false);
-      maybeNotifyDesktop(
-        "Living ASCII engine ready",
-        "Resuming queued portrait conversion."
-      );
-      pushToast({
-        id: "wake-auto-resume",
-        variant: "success",
-        title: "Engine online",
-        description: "Resuming portrait conversion…",
-      });
-      startConversion(saved.payload, saved.previewUrl, saved.onError);
-    });
-  }, [maybeNotifyDesktop, pushToast, startConversion]);
-
-  const handleConvertQueuedNow = useCallback(() => {
-    const saved = pendingSubmissionRef.current;
-    if (!saved || autoResumedGuardRef.current || stageRef.current !== "idle") {
-      return;
-    }
-    autoResumedGuardRef.current = true;
-    setWakeOpen(false);
-    startConversion(saved.payload, saved.previewUrl, saved.onError);
-  }, [startConversion]);
-
-  const openWakeModal = useCallback(() => {
-    setHasQueuedUpload(Boolean(pendingSubmissionRef.current));
-    setWakeOpen(true);
-  }, []);
-
-  const dismissWakeModal = useCallback(() => {
-    if (abortRef.current && stageRef.current === "uploading") {
-      abortRef.current.abort();
-      cleanupTimers();
-      revokeLoaderPreview();
-      setState({
-        stage: "idle",
-        progress: 0,
-        elapsedMs: 0,
-        previewUrl: null,
-        fileName: "",
-        recipientName: "",
-      });
-      pushToast({
-        id: "wake-dismiss-toast",
-        variant: "info",
-        title: "Conversion paused",
-        description: "Your photo and message stay saved while the server boots.",
-      });
-    }
-    setWakeOpen(false);
-  }, [cleanupTimers, pushToast, revokeLoaderPreview]);
 
   return (
     <PortraitTransitionContext.Provider
@@ -680,8 +583,7 @@ function PortraitTransitionInner({
         notifyPortraitMounted,
         isWaitingForEntrance,
         subscribeEntranceStart,
-        openWakeModal,
-        isBusy: state.stage !== "idle" || wakeOpen,
+        isBusy: state.stage !== "idle",
       }}
     >
       {children}
@@ -693,18 +595,11 @@ function PortraitTransitionInner({
           progress={state.progress}
           elapsedMs={state.elapsedMs}
           phase={state.stage}
+          wakingServer={state.wakingServer}
           onWipeQuarterReach={releaseEntrance}
           onWipeComplete={handleWipeComplete}
         />
       )}
-      <BackendWakeModal
-        open={wakeOpen}
-        hasQueuedUpload={hasQueuedUpload}
-        autoResumeEnabled={autoResumeEnabled}
-        onToggleAutoResume={setAutoResumeEnabled}
-        onConvertNow={handleConvertQueuedNow}
-        onDismiss={dismissWakeModal}
-      />
     </PortraitTransitionContext.Provider>
   );
 }

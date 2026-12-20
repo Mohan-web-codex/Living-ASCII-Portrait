@@ -22,6 +22,7 @@ interface AsciiConversionLoaderProps {
   progress: number;
   elapsedMs: number;
   phase: LoaderPhase;
+  wakingServer?: boolean;
   onWipeQuarterReach: () => void;
   onWipeComplete: () => void;
 }
@@ -64,6 +65,7 @@ export function AsciiConversionLoader({
   progress,
   elapsedMs,
   phase,
+  wakingServer = false,
   onWipeQuarterReach,
   onWipeComplete,
 }: AsciiConversionLoaderProps) {
@@ -106,6 +108,9 @@ export function AsciiConversionLoader({
   let showPulsingEllipsis = false;
   if (isCompleting || isDoneStage || progress >= 99.5) {
     caption = "Ready";
+  } else if (wakingServer) {
+    caption = "Waking server — converting automatically";
+    showPulsingEllipsis = true;
   } else if (elapsedMs >= 4200) {
     caption = "Preparing reveal";
     showPulsingEllipsis = true;

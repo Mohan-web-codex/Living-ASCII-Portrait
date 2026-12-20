@@ -60,22 +60,8 @@
   animation: intro-sparkle-float var(--sparkle-dur, 6.5s) ease-in-out var(--sparkle-delay, 0s) infinite;
 }
 
-@keyframes telemetry-scan {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(300%);
-  }
-}
-
-.telemetry-scan-line {
-  animation: telemetry-scan 1.35s linear infinite;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .intro-sparkle,
-  .telemetry-scan-line {
+  .intro-sparkle {
     animation: none !important;
   }
 }

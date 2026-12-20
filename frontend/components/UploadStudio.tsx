@@ -44,7 +44,6 @@ import {
 export function UploadStudio() {
   const {
     startConversion,
-    openWakeModal,
     isBusy: isTransitionBusy,
   } = usePortraitTransition();
   const engineHealth = useEngineHealth();
@@ -351,21 +350,17 @@ export function UploadStudio() {
           </span>
 
           {isOffline ? (
-            <button
-              type="button"
-              onClick={openWakeModal}
+            <span
               data-testid="engine-status-pill"
-              className="inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 rounded-full border border-rose-400/35 bg-rose-500/12 px-2.5 py-0.5 font-mono text-[11px] text-rose-200 transition-colors hover:bg-rose-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/60"
+              className="inline-flex min-h-[24px] items-center gap-1.5 rounded-full border border-rose-400/35 bg-rose-500/12 px-2.5 py-0.5 font-mono text-[11px] text-rose-200 select-none"
             >
               <WifiOff className="h-3 w-3" aria-hidden="true" />
               <span>Offline</span>
-            </button>
+            </span>
           ) : isOnline ? (
-            <button
-              type="button"
-              onClick={openWakeModal}
+            <span
               data-testid="engine-status-pill"
-              className="inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.14] bg-white/[0.04] px-2.5 py-0.5 font-mono text-[11px] tabular-nums text-neutral-200 transition-colors hover:border-white/25 hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+              className="inline-flex min-h-[24px] items-center gap-1.5 rounded-full border border-white/[0.12] bg-white/[0.04] px-2.5 py-0.5 font-mono text-[11px] tabular-nums text-neutral-300 select-none"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
               <span>
@@ -374,15 +369,13 @@ export function UploadStudio() {
                   ? ` · ${formatLatencyCompact(engineHealth.latencyMs)}`
                   : ""}
               </span>
-            </button>
+            </span>
           ) : engineHealth.wakeStartedAt !== null ||
             engineHealth.state === "container_waking" ||
             engineHealth.state === "initializing" ? (
-            <button
-              type="button"
-              onClick={openWakeModal}
+            <span
               data-testid="engine-status-pill"
-              className="inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-500/12 px-2.5 py-0.5 font-mono text-[11px] tabular-nums text-amber-200 transition-colors hover:bg-amber-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70"
+              className="inline-flex min-h-[24px] items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-500/10 px-2.5 py-0.5 font-mono text-[11px] tabular-nums text-amber-200 select-none"
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full bg-amber-300 ${
@@ -390,17 +383,15 @@ export function UploadStudio() {
                 }`}
               />
               <span>Server starting · {formatElapsedMmSs(wakeElapsedMs)}</span>
-            </button>
+            </span>
           ) : (
-            <button
-              type="button"
-              onClick={openWakeModal}
+            <span
               data-testid="engine-status-pill"
-              className="inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.04] px-2.5 py-0.5 font-mono text-[11px] text-neutral-300 transition-colors hover:border-white/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+              className="inline-flex min-h-[24px] items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.04] px-2.5 py-0.5 font-mono text-[11px] text-neutral-300 select-none"
             >
               <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
               <span>Checking…</span>
-            </button>
+            </span>
           )}
         </div>
 
