@@ -9,12 +9,13 @@ Transform any portrait photo into a living, interactive monochrome ASCII digital
 ## Stack Overview
 
 - **Frontend (`frontend/`):** Next.js (App Router) + React + TypeScript + Tailwind CSS v4 + Aceternity UI (`FileUpload`, `ImageGenerationLoader`) + 60–120fps HTML5 Canvas Living ASCII engine (`LivingAsciiCanvas.tsx`) featuring:
-  - **Pre-Upload Optimization, Live Cutout Preview & Zero-Flash Loader:** Client-side canvas resizing (`<= 1024px`) & transparent-PNG passthrough (`lib/image-optimize.ts`), instant lightweight browser-side `Cutout` / `Original` thumbnail preview (`lib/cutout-preview.ts`), silent `/api/health` Render warm-up, balanced slow-to-fast progressive loading curve (`~900ms` min showcase), and a root `z-[9999]` `#000000` curtain with a `600ms` radial `PixelBlockReveal` dissolve.
+  - **Ambient WebGL2 Upload Studio & Adaptive Feedback:** Luminous OKLab `<GradientASCII />` horizon backdrop behind a frosted dark-glass Studio card (`min-h-[100dvh]`, `bg-black/72`), live `Engine Ready` / `Waking Engine` / `Offline` status pill, client-side canvas optimization (`lib/image-optimize.ts`) & instant cutout preview (`lib/cutout-preview.ts`), non-intrusive `FeedbackToast` stack (`max 3`, hover/focus pause), and automatic Render cold-start `BackendWakeModal` (adaptive `localStorage` EMA ETA, 3-step boot tracker, 4s auto-retry health polling, and optional notification).
+  - **Interactive `<LetterGlitch />` Conversion Curtain & Zero-Flash Reveal:** WebGL2 `<LetterGlitch />` loader backdrop (`centerFade` focal sanctuary, interactive tear ripples, auto GPU disposal on transition), balanced slow-to-fast progressive curve, and root `z-[9999]` `#000000` curtain with a `600ms` radial `PixelBlockReveal` dissolve.
   - **3-Phase Cinematic Framed Timeline:** Top-to-bottom falling-character materialization (`0–5s`) with 135 ambient dust particles, 2-second full-portrait reveal (`5–7s`), and gentle framed close-up zoom (`7–10.4s`) preserving clean `#000000` gallery margins around face, hair, and shoulders.
   - **Interactive Retina Sprite Atlas & Direct Gestures:** Hardware-pixel aligned Retina sprite atlas (`drawImage` fast path), GPU-friendly bilinear bloom, 5-layer kinematics (flowing hair + autonomous wind gusts + stray drifting edge particles, shared-midpoint eye tracking & blinking, breathing sway, single-glyph luminance-dip shimmer, bbox-culled `48u` tight-radius hover physics with face anti-collapse protection, coherent silk hair strand wake, cursor proximity shimmer, hold magnetic breeze, and double-tap shockwaves).
   - **Choreographed 4-Stage Occasion Intro Curtain (`@react-bits` MCP + 60fps ASCII Centerpieces):** Directly before the portrait reveals (on both fresh uploads and shared `/{slug}` links), an interactive WebGL2 `<ASCIIText />` headline cascades top-to-bottom and holds center stage for `~2.5s` (`Birthday`, `Love You`, `Anniversary`, `Congratulations`, `Thank You`, `Diwali`, `Merry Christmas`, `New Year`, or custom dedications), smoothly docks into a live scaled top bar, fades in a pure-`#000000` 60fps procedural ASCII centerpiece (`FadeContent` wrapping a sculpted flickering 2-tier birthday cake, 3D beating heart, twin anniversary hearts, fireworks burst, lotus & fireflies, clay diya lamp, alpine tree, or silk aurora), and renders an unobstructed `@react-bits/StarBorder` + `ShinyText` **`Reveal Portrait →`** CTA cleanly below (supports `?skip=1` bypass and `Replay Greeting` inside the Controls popover).
   - **Minimal HUD, Controls Popover & Short Links:** Served directly at `/{slug}` (e.g., `/ananya-k7x`) with `308` permanent redirects from legacy `/p/{slug}` links, clickable **M** home mark, Replay button, collapsed Appearance popover (`?t=` palette tint, contrast slider, bloom toggle, `Replay Greeting`, clean cursor- and hover-free PNG snapshot export), and desktop shortcuts (`R`, `Space`, `W`, `B`, `C`, `S`).
-- **Backend (`backend/`):** Python FastAPI (`GZipMiddleware`, lifespan model preload) + `engineVersion: 4` vectorized `240×100` / `1024×576` CIE LAB `L*` vision pipeline (`MediaPipe` + `<=320px` trimap `GrabCut` person-only segmentation, filmic dark-skin shadow-lift & crease clarity, interior DoG detail, sweet-spot anti-blowout normalization, and bottom-row cleanup in `backend/app/ascii_engine.py`), `psycopg` Neon Postgres connection pooling (`backend/app/storage.py`) with automatic SQLite dev fallback, and read-only `?count_view=false` metadata lookups.
+- **Backend (`backend/`):** Python FastAPI (`GZipMiddleware`, `<50ms` instant `/api/health` with background thread DB/model warm-up & `modelsReady`) + `engineVersion: 4` vectorized `240×100` / `1024×576` CIE LAB `L*` vision pipeline (`MediaPipe` + `<=320px` trimap `GrabCut` person-only segmentation, filmic dark-skin shadow-lift & crease clarity, interior DoG detail, sweet-spot anti-blowout normalization, and bottom-row cleanup in `backend/app/ascii_engine.py`), `psycopg` Neon Postgres connection pooling (`backend/app/storage.py`) with automatic SQLite dev fallback, and read-only `?count_view=false` metadata lookups.
 
 ## Project Structure
 
@@ -36,13 +37,19 @@ Living-ASCII-Portrait-main/
 │   │   ├── page.tsx                       # Compact single-screen Upload Studio + Unified Loader
 │   │   ├── [slug]/page.tsx                # Short root Living ASCII Portrait Viewer
 │   │   ├── p/[slug]/page.tsx              # Permanent redirect to /{slug}
-│   │   └── api/portraits/                 # Same-origin proxy routes to FastAPI backend
+│   │   └── api/
+│   │       ├── health/route.ts            # Latency-measured cold-start detection proxy
+│   │       └── portraits/                 # Same-origin proxy routes to FastAPI backend
 │   ├── components/
 │   │   ├── AsciiArtPiece.tsx              # 60fps pure-black ASCII cake & 9 occasion centerpieces
-│   │   ├── AsciiConversionLoader.tsx      # Unified M header + ImageGenerationLoader + 3D ASCII Torus + Pixel Block Wipe
+│   │   ├── AsciiConversionLoader.tsx      # Unified LetterGlitch + ImageGenerationLoader + 3D ASCII Torus + Pixel Block Wipe
 │   │   ├── ASCIIText.tsx                  # Upgraded @react-bits WebGL2 multi-line ASCIIText with drop shader
 │   │   ├── AsciiTorusCanvas.tsx           # 3D rotating monochrome ASCII torus
+│   │   ├── BackendWakeModal.tsx           # Render cold-start modal with EMA ETA, 3-step tracker & auto-retry
 │   │   ├── FadeContent.tsx                # @react-bits-inspired blur/scale entrance wrapper
+│   │   ├── FeedbackToast.tsx              # Accessible stacked status/alert toast provider & hook
+│   │   ├── GradientASCII.tsx              # @react-bits WebGL2 OKLab GradientASCII horizon backdrop
+│   │   ├── LetterGlitch.tsx               # @react-bits WebGL2 LetterGlitch loader backdrop
 │   │   ├── LivingAsciiCanvas.tsx          # 60-120fps Retina Sprite Atlas Living ASCII engine
 │   │   ├── Navbar.tsx                     # Geometric M brand mark + developer links
 │   │   ├── OccasionIntroStage.tsx         # 4-stage choreographed greeting (2.5s text -> dock -> art -> Reveal Portrait)
@@ -50,7 +57,7 @@ Living-ASCII-Portrait-main/
 │   │   ├── PortraitViewer.tsx             # Framed viewer + Occasion Intro + Replay + collapsed Appearance HUD + copy pill
 │   │   ├── ShinyText.tsx                  # @react-bits/ShinyText-TS-TW sweep component
 │   │   ├── StarBorder.tsx                 # @react-bits/StarBorder-TS-TW orbiting glow button
-│   │   ├── UploadStudio.tsx               # Compact dropzone + live cutout preview + short-link preview + retry handling
+│   │   ├── UploadStudio.tsx               # GradientASCII backdrop + frosted studio + cutout preview + status pill
 │   │   └── ui/                            # Aceternity UI components
 │   ├── lib/
 │   │   ├── cutout-preview.ts              # Fast browser cutout/backdrop preview helper
@@ -101,7 +108,7 @@ Open `http://localhost:3000`.
 
 - **Temporary Photo Lifecycle:** Uploaded photos are decoded in memory, converted into compact ASCII cell data (`portraitData`), and immediately wiped (`raw_bytes = b""` + `gc.collect()`). Raw photos are never written to disk or object storage — only the generated ASCII JSON and short shareable link (`/{name}-{3-4char}`) persist in Neon Postgres.
 - **Upload Guardrails & Rate Limiting:** `POST /api/portraits` enforces a `12 MB` upload limit (`413`), `25 MP` Pillow decompression-bomb protection (`400`), header byte verification, and a sliding-window per-IP rate limiter (`12/min`, `60/hr`, returning `429`).
-- **Resilient Proxy & Error Recovery:** Next.js `/api/portraits` enforces a `75s` timeout, retries transient `502/503/504` responses once after `2.5s`, sanitizes HTML gateway errors into clean JSON, and enforces `no-store` caching. Missing or broken routes show dark glassmorphic `not-found.tsx` / `error.tsx` boundaries with recovery actions.
+- **Resilient Proxy & Cold-Start Recovery:** Next.js `/api/health` (`5.5s` timeout) and `/api/portraits` (`maxDuration = 60`, `75s` timeout, 1 retry on `502/503/504`) sanitize HTML gateway errors into JSON, attach `X-Cold-Start: 1` / `Retry-After` headers (`code: "BACKEND_WAKING"`), and automatically engage `BackendWakeModal` (4s polling + auto-resume while preserving photo & message). Missing or broken routes show dark glassmorphic `not-found.tsx` / `error.tsx` boundaries with recovery actions.
   - **Mobile-First UX & WCAG 2.1 AA Accessibility:** `100dvh` safe-area layout, `>= 44×44px` mobile touch targets, `16px` no-zoom mobile inputs, bottom-anchored mobile controls sheet, semantic `<header>`/`<main>` landmarks, `role="img"` personalized canvas label, `aria-live="polite"` status announcements, `Esc` focus restoration, high-contrast `:focus-visible` outlines, and full `prefers-reduced-motion: reduce` support.
   - **Security Headers & SEO:** Security headers (`X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`) are enabled across FastAPI and Next.js (`next.config.ts`), paired with `robots.ts` and `sitemap.ts`.
 
