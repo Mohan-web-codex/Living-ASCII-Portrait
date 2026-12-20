@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle,
@@ -10,10 +10,6 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import {
-  readColdStartEstimateMs,
-  recordColdStartDurationMs,
-} from "@/components/BackendWakeModal";
 import { useFeedback } from "@/components/FeedbackToast";
 import { GradientASCII } from "@/components/GradientASCII";
 import { FileUpload } from "@/components/ui/file-upload";
@@ -21,6 +17,13 @@ import {
   generateLiveCutoutPreview,
   type CutoutPreviewResult,
 } from "@/lib/cutout-preview";
+import {
+  formatElapsedMmSs,
+  formatLatencyCompact,
+  initEngineHealthMonitor,
+  probeEngineHealth,
+  useEngineHealth,
+} from "@/lib/engine-health";
 import { optimizeImageForUpload } from "@/lib/image-optimize";
 import {
   clampToMaxWords,
@@ -38,15 +41,13 @@ import {
   type PortraitUploadPayload,
 } from "@/types/portrait";
 
-type EngineHealthStatus = "checking" | "ready" | "waking" | "offline";
-
 export function UploadStudio() {
   const {
     startConversion,
     openWakeModal,
-    subscribeEngineAwake,
     isBusy: isTransitionBusy,
   } = usePortraitTransition();
+  const engineHealth = useEngineHealth();
   const { pushToast } = useFeedback();
 
   const [isMobile, setIsMobile] = useState(false);
@@ -71,85 +72,39 @@ export function UploadStudio() {
   const [customReason, setCustomReason] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [hostLabel, setHostLabel] = useState("domain");
-
-  const [engineStatus, setEngineStatus] =
-    useState<EngineHealthStatus>("checking");
-  const [wakeEtaSec, setWakeEtaSec] = useState<number>(45);
+  const [pillNowMs, setPillNowMs] = useState<number>(() => Date.now());
 
   const previewUrlRef = useRef<string | null>(null);
-  const lastWarmupAtRef = useRef<number>(0);
+  const lastIdleProbeAtRef = useRef<number>(0);
   const previewReqIdRef = useRef<number>(0);
-  const wakeStartedAtRef = useRef<number | null>(null);
-
-  const checkEngineHealth = useCallback(async () => {
-    if (typeof navigator !== "undefined" && !navigator.onLine) {
-      setEngineStatus("offline");
-      return;
-    }
-    lastWarmupAtRef.current = Date.now();
-    try {
-      const res = await fetch("/api/health", { cache: "no-store" });
-      const data = (await res.json().catch(() => null)) as {
-        status?: string;
-        coldStart?: boolean;
-      } | null;
-
-      if (res.ok && data?.status === "ok") {
-        if (wakeStartedAtRef.current) {
-          recordColdStartDurationMs(Date.now() - wakeStartedAtRef.current);
-          wakeStartedAtRef.current = null;
-        }
-        setEngineStatus("ready");
-      } else {
-        if (!wakeStartedAtRef.current) {
-          wakeStartedAtRef.current = Date.now();
-        }
-        setWakeEtaSec(Math.round(readColdStartEstimateMs() / 1000));
-        setEngineStatus("waking");
-      }
-    } catch {
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
-        setEngineStatus("offline");
-      } else {
-        if (!wakeStartedAtRef.current) {
-          wakeStartedAtRef.current = Date.now();
-        }
-        setWakeEtaSec(Math.round(readColdStartEstimateMs() / 1000));
-        setEngineStatus("waking");
-      }
-    }
-  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (window.location.host) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setHostLabel(window.location.host);
-    }
+
+    lastIdleProbeAtRef.current = Date.now();
+    initEngineHealthMonitor();
 
     const mq = window.matchMedia("(max-width: 640px)");
     const rafInit = window.requestAnimationFrame(() => {
+      if (window.location.host) {
+        setHostLabel(window.location.host);
+      }
       setIsMobile(mq.matches);
-      setWakeEtaSec(Math.round(readColdStartEstimateMs() / 1000));
     });
     const onMqChange = (event: MediaQueryListEvent) => {
       setIsMobile(event.matches);
     };
     mq.addEventListener("change", onMqChange);
 
-    void checkEngineHealth();
-
     const onOnline = () => {
       pushToast({
         id: "network-status-toast",
         variant: "info",
         title: "Back online",
-        description: "Re-checking ASCII engine availability…",
+        description: "Checking engine availability…",
       });
-      void checkEngineHealth();
     };
     const onOffline = () => {
-      setEngineStatus("offline");
       pushToast({
         id: "network-status-toast",
         variant: "warning",
@@ -161,31 +116,36 @@ export function UploadStudio() {
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
 
-    const unsubAwake = subscribeEngineAwake(() => {
-      wakeStartedAtRef.current = null;
-      setEngineStatus("ready");
-    });
-
     return () => {
       window.cancelAnimationFrame(rafInit);
       mq.removeEventListener("change", onMqChange);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
-      unsubAwake();
       if (previewUrlRef.current) {
         URL.revokeObjectURL(previewUrlRef.current);
       }
     };
-  }, [checkEngineHealth, pushToast, subscribeEngineAwake]);
+  }, [pushToast]);
 
-  // Gently poll health every 5s when background wakes from sleep
+  const isOnline = Boolean(
+    engineHealth.reachable &&
+      (engineHealth.state === "ready" || engineHealth.dbReady)
+  );
+  const isOffline = engineHealth.state === "offline";
+  const showWakingPillClock =
+    !isOnline && !isOffline && engineHealth.wakeStartedAt !== null;
+
   useEffect(() => {
-    if (engineStatus !== "waking") return;
+    if (!showWakingPillClock) return;
+    const rafId = window.requestAnimationFrame(() => setPillNowMs(Date.now()));
     const id = window.setInterval(() => {
-      void checkEngineHealth();
-    }, 5000);
-    return () => window.clearInterval(id);
-  }, [engineStatus, checkEngineHealth]);
+      setPillNowMs(Date.now());
+    }, 250);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearInterval(id);
+    };
+  }, [showWakingPillClock]);
 
   const trimmedName = recipientName.trim();
   const trimmedCustomReason = customReason.trim();
@@ -211,8 +171,9 @@ export function UploadStudio() {
     const file = files[0];
     if (!file) return;
 
-    if (Date.now() - lastWarmupAtRef.current > 10 * 60 * 1000) {
-      void checkEngineHealth();
+    if (Date.now() - lastIdleProbeAtRef.current > 10 * 60 * 1000) {
+      lastIdleProbeAtRef.current = Date.now();
+      void probeEngineHealth();
     }
 
     revokeCurrentPreview();
@@ -325,7 +286,7 @@ export function UploadStudio() {
 
     startConversion(payload, previewUrl, (message) => {
       const safeMsg = /<!doctype|<html/i.test(message)
-        ? "Server is waking up — please tap Convert again."
+        ? "Server is starting — please try again."
         : message;
       setSubmitError(safeMsg);
     });
@@ -344,6 +305,11 @@ export function UploadStudio() {
     Boolean(selectedFile) &&
     Boolean(optimizedFile) &&
     optimizedFile!.size < selectedFile!.size;
+
+  const wakeElapsedMs =
+    engineHealth.wakeStartedAt !== null
+      ? Math.max(0, pillNowMs - engineHealth.wakeStartedAt)
+      : 0;
 
   return (
     <section
@@ -378,49 +344,63 @@ export function UploadStudio() {
         noValidate
         className="relative z-10 flex w-full flex-col gap-3 rounded-2xl border border-white/15 bg-black/72 p-4 text-white shadow-[0_24px_80px_rgba(0,0,0,0.75)] backdrop-blur-xl sm:gap-3.5 sm:p-5"
       >
-        {/* Top Studio Bar & Engine Status Pill */}
+        {/* Top Studio Bar & Live Single-Source Engine Telemetry Pill */}
         <div className="flex items-center justify-between gap-2 px-0.5">
           <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-neutral-300">
             Portrait Studio
           </span>
 
-          {engineStatus === "ready" ? (
-            <span
-              data-testid="engine-status-pill"
-              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/12 px-2.5 py-0.5 font-mono text-[11px] text-emerald-200"
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              Engine Ready
-            </span>
-          ) : engineStatus === "waking" ? (
+          {isOffline ? (
             <button
               type="button"
               onClick={openWakeModal}
               data-testid="engine-status-pill"
-              className="inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] text-amber-200 transition-colors hover:bg-amber-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70"
-            >
-              <span className="relative flex h-2 w-2">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-400" />
-              </span>
-              Waking Engine (~{wakeEtaSec}s)
-            </button>
-          ) : engineStatus === "offline" ? (
-            <span
-              data-testid="engine-status-pill"
-              className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/40 bg-rose-500/15 px-2.5 py-0.5 font-mono text-[11px] text-rose-200"
+              className="inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 rounded-full border border-rose-400/35 bg-rose-500/12 px-2.5 py-0.5 font-mono text-[11px] text-rose-200 transition-colors hover:bg-rose-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300/60"
             >
               <WifiOff className="h-3 w-3" aria-hidden="true" />
-              Offline
-            </span>
-          ) : (
-            <span
+              <span>Offline</span>
+            </button>
+          ) : isOnline ? (
+            <button
+              type="button"
+              onClick={openWakeModal}
               data-testid="engine-status-pill"
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-2.5 py-0.5 font-mono text-[11px] text-neutral-300"
+              className="inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 rounded-full border border-white/[0.14] bg-white/[0.04] px-2.5 py-0.5 font-mono text-[11px] tabular-nums text-neutral-200 transition-colors hover:border-white/25 hover:bg-white/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              <span>
+                Engine ready
+                {engineHealth.latencyMs !== null
+                  ? ` · ${formatLatencyCompact(engineHealth.latencyMs)}`
+                  : ""}
+              </span>
+            </button>
+          ) : engineHealth.wakeStartedAt !== null ||
+            engineHealth.state === "container_waking" ||
+            engineHealth.state === "initializing" ? (
+            <button
+              type="button"
+              onClick={openWakeModal}
+              data-testid="engine-status-pill"
+              className="inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-500/12 px-2.5 py-0.5 font-mono text-[11px] tabular-nums text-amber-200 transition-colors hover:bg-amber-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70"
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full bg-amber-300 ${
+                  engineHealth.probing ? "animate-pulse" : ""
+                }`}
+              />
+              <span>Server starting · {formatElapsedMmSs(wakeElapsedMs)}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={openWakeModal}
+              data-testid="engine-status-pill"
+              className="inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.04] px-2.5 py-0.5 font-mono text-[11px] text-neutral-300 transition-colors hover:border-white/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
             >
               <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-              Checking engine
-            </span>
+              <span>Checking…</span>
+            </button>
           )}
         </div>
 

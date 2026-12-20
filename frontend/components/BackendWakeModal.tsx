@@ -1,88 +1,56 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import {
-  Bell,
-  Check,
-  Loader2,
-  RefreshCw,
-  Server,
-  X,
-} from "lucide-react";
+import { Bell, Check, Loader2, X } from "lucide-react";
 import { useFeedback } from "@/components/FeedbackToast";
-
-export const COLD_START_EMA_KEY = "living_ascii_last_cold_start_ms";
-export const DEFAULT_COLD_START_MS = 45_000;
-export const MIN_COLD_START_MS = 20_000;
-export const MAX_COLD_START_MS = 90_000;
-
-export function clampColdStartMs(value: number): number {
-  if (!Number.isFinite(value)) return DEFAULT_COLD_START_MS;
-  return Math.min(MAX_COLD_START_MS, Math.max(MIN_COLD_START_MS, Math.round(value)));
-}
-
-export function readColdStartEstimateMs(): number {
-  if (typeof window === "undefined") return DEFAULT_COLD_START_MS;
-  try {
-    const raw = window.localStorage.getItem(COLD_START_EMA_KEY);
-    if (!raw) return DEFAULT_COLD_START_MS;
-    const parsed = Number.parseFloat(raw);
-    if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_COLD_START_MS;
-    return clampColdStartMs(parsed);
-  } catch {
-    return DEFAULT_COLD_START_MS;
-  }
-}
-
-export function recordColdStartDurationMs(measuredMs: number): number {
-  if (typeof window === "undefined") return DEFAULT_COLD_START_MS;
-  if (!Number.isFinite(measuredMs) || measuredMs < 3_000) {
-    return readColdStartEstimateMs();
-  }
-  const previous = readColdStartEstimateMs();
-  const clampedSample = clampColdStartMs(measuredMs);
-  const next = clampColdStartMs(previous * 0.6 + clampedSample * 0.4);
-  try {
-    window.localStorage.setItem(COLD_START_EMA_KEY, String(next));
-  } catch {
-    // ignore storage errors
-  }
-  return next;
-}
+import {
+  formatElapsedMmSs,
+  formatLatencyCompact,
+  formatUptimeCompact,
+  probeEngineHealth,
+  useEngineHealth,
+} from "@/lib/engine-health";
 
 export interface BackendWakeModalProps {
   open: boolean;
-  startedAtMs: number;
-  estimatedTotalMs: number;
-  autoRetryEnabled: boolean;
-  retryingNow?: boolean;
-  mode: "upload" | "health";
-  onToggleAutoRetry: (next: boolean) => void;
-  onRetryNow: () => void;
+  hasQueuedUpload: boolean;
+  autoResumeEnabled: boolean;
+  onToggleAutoResume: (next: boolean) => void;
+  onConvertNow: () => void;
   onDismiss: () => void;
 }
 
-const BOOT_STEPS = [
-  "Waking cloud container",
-  "Loading MediaPipe vision & face models",
-  "Connecting to Neon portrait vault",
-];
+function formatCheckedClock(iso: string | null): string {
+  if (!iso) return "";
+  try {
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return "";
+    return dt.toLocaleTimeString([], {
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
 
 export function BackendWakeModal({
   open,
-  startedAtMs,
-  estimatedTotalMs,
-  autoRetryEnabled,
-  retryingNow = false,
-  mode,
-  onToggleAutoRetry,
-  onRetryNow,
+  hasQueuedUpload,
+  autoResumeEnabled,
+  onToggleAutoResume,
+  onConvertNow,
   onDismiss,
 }: BackendWakeModalProps) {
+  const health = useEngineHealth();
   const { pushToast } = useFeedback();
-  const retryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const primaryButtonRef = useRef<HTMLButtonElement | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [notifyPermission, setNotifyPermission] = useState<NotificationPermission | "unsupported">("unsupported");
+  const [notifyPermission, setNotifyPermission] = useState<
+    NotificationPermission | "unsupported"
+  >("unsupported");
 
   useEffect(() => {
     if (!open) return;
@@ -91,21 +59,19 @@ export function BackendWakeModal({
       if (typeof Notification !== "undefined") {
         setNotifyPermission(Notification.permission);
       }
+      primaryButtonRef.current?.focus();
     });
-    const id = window.setInterval(() => {
+    const timer = window.setInterval(() => {
       setNowMs(Date.now());
-    }, 500);
+    }, 250);
     return () => {
       window.cancelAnimationFrame(rafId);
-      window.clearInterval(id);
+      window.clearInterval(timer);
     };
-  }, [open, startedAtMs]);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
-    const rafId = window.requestAnimationFrame(() => {
-      retryButtonRef.current?.focus();
-    });
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -113,22 +79,107 @@ export function BackendWakeModal({
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onDismiss]);
 
   if (!open) return null;
 
-  const elapsedMs = Math.max(0, nowMs - startedAtMs);
-  const elapsedSec = Math.floor(elapsedMs / 1000);
-  const safeEst = clampColdStartMs(estimatedTotalMs);
-  const remainingSec = Math.max(0, Math.ceil((safeEst - elapsedMs) / 1000));
-  const progressRatio = Math.min(0.95, elapsedMs / Math.max(20_000, safeEst));
+  const isOnline = Boolean(
+    health.reachable && (health.state === "ready" || health.dbReady)
+  );
+  const isOffline = health.state === "offline";
+  const showStopwatch = !isOnline && !isOffline && health.wakeStartedAt !== null;
+  const elapsedMs =
+    health.wakeStartedAt !== null
+      ? Math.max(0, nowMs - health.wakeStartedAt)
+      : 0;
 
-  const activeStep =
-    progressRatio < 0.34 ? 0 : progressRatio < 0.76 ? 1 : 2;
+  const dotClass = isOffline
+    ? "bg-rose-400"
+    : isOnline
+      ? "bg-emerald-400"
+      : `bg-amber-300 ${health.probing ? "animate-pulse" : ""}`;
+
+  const headerTitle = isOffline
+    ? "ENGINE OFFLINE"
+    : isOnline
+      ? "ENGINE ONLINE"
+      : "SERVER WAKE-UP";
+
+  // Row 1: Container telemetry
+  let containerValue = "Checking";
+  let containerTone = "text-neutral-300";
+  if (isOffline) {
+    containerValue = "Offline";
+    containerTone = "text-rose-300";
+  } else if (health.reachable === true) {
+    containerValue =
+      health.uptimeMs !== null
+        ? `Online · up ${formatUptimeCompact(health.uptimeMs)}`
+        : "Online";
+    containerTone = "text-emerald-300";
+  } else if (health.reason === "timeout") {
+    containerValue = `Timed out (${formatLatencyCompact(health.latencyMs)})`;
+    containerTone = "text-amber-200";
+  } else if (health.httpStatus) {
+    containerValue = `Starting (HTTP ${health.httpStatus})`;
+    containerTone = "text-amber-200";
+  }
+
+  // Row 2: Database telemetry
+  let dbValue = "Waiting";
+  let dbTone = "text-neutral-400";
+  if (health.dbError) {
+    dbValue = "Error";
+    dbTone = "text-rose-300";
+  } else if (health.reachable && health.dbReady) {
+    dbValue = "Connected";
+    dbTone = "text-emerald-300";
+  }
+
+  // Row 3: Vision models telemetry
+  let visionValue = "Waiting";
+  let visionTone = "text-neutral-400";
+  if (health.reachable && health.modelsReady) {
+    visionValue = `Ready · v${health.engineVersion ?? 4}`;
+    visionTone = "text-emerald-300";
+  } else if (
+    health.reachable &&
+    health.dbReady &&
+    health.modelsReady === false
+  ) {
+    visionValue = "Warming up";
+    visionTone = "text-amber-200";
+  }
+
+  // Live probe strip text
+  const nextRetrySec =
+    health.nextRetryAt !== null
+      ? Math.max(1, Math.ceil((health.nextRetryAt - nowMs) / 1000))
+      : null;
+
+  let probeStripText = "Awaiting initial health probe";
+  if (health.probing) {
+    probeStripText = `Probe #${Math.max(1, health.probeCount)} · Pinging /api/health…`;
+  } else if (isOffline) {
+    probeStripText = "Offline · Waiting for network connection";
+  } else if (health.probeCount > 0) {
+    if (!health.reachable) {
+      const codeStr = health.httpStatus ? `HTTP ${health.httpStatus}` : "ERR";
+      probeStripText = `Probe #${health.probeCount} · ${codeStr} · ${formatLatencyCompact(health.latencyMs)}${
+        nextRetrySec !== null ? ` · next check in ${nextRetrySec}s` : ""
+      }`;
+    } else if (health.state === "initializing") {
+      probeStripText = `Probe #${health.probeCount} · 200 OK · ${formatLatencyCompact(health.latencyMs)}${
+        nextRetrySec !== null ? ` · next check in ${nextRetrySec}s` : ""
+      }`;
+    } else {
+      const timeLabel = formatCheckedClock(health.checkedAt);
+      probeStripText = `Probe #${health.probeCount} · 200 OK · ${formatLatencyCompact(health.latencyMs)}${
+        timeLabel ? ` · ${timeLabel}` : ""
+      }`;
+    }
+  }
 
   const handleRequestNotify = async () => {
     if (typeof Notification === "undefined") return;
@@ -139,207 +190,214 @@ export function BackendWakeModal({
         pushToast({
           id: "wake-notify-enabled",
           variant: "success",
-          title: "Browser notification enabled",
-          description: "We will alert you as soon as the ASCII engine wakes up.",
-        });
-      } else {
-        pushToast({
-          id: "wake-notify-denied",
-          variant: "info",
-          title: "Notifications stayed off",
-          description: "Keep Auto-Retry on and this tab will finish automatically.",
+          title: "Notifications enabled",
+          description: "You will be alerted if this tab is in the background.",
         });
       }
     } catch {
-      // ignore permission prompt cancellation
+      // ignore cancelled prompt
     }
   };
 
   return (
     <div
-      className="fixed inset-0 z-[10010] flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-[10010] flex items-end justify-center bg-black/82 p-3 pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="wake-modal-title"
-      aria-describedby="wake-modal-desc"
       data-testid="backend-wake-modal"
     >
-      <div className="relative w-full max-w-md rounded-2xl border border-white/15 bg-[#09090d]/95 p-5 text-white shadow-[0_28px_90px_rgba(0,0,0,0.85)] backdrop-blur-xl sm:p-6">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <span className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-amber-300">
-              <Server className="h-5 w-5" aria-hidden="true" />
-              <span className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-amber-400 shadow-[0_0_10px_#fbbf24]">
-                <span className="absolute inset-0 animate-ping rounded-full bg-amber-400 opacity-75" />
-              </span>
-            </span>
-            <div>
-              <h2
-                id="wake-modal-title"
-                className="font-mono text-base font-medium tracking-tight text-white"
-              >
-                Waking the ASCII Engine
-              </h2>
-              <p className="mt-0.5 font-mono text-[11px] uppercase tracking-wider text-amber-300/90">
-                Free Cloud Cold Start
-              </p>
+      <div className="relative w-full max-w-[400px] divide-y divide-white/[0.08] overflow-hidden rounded-xl border border-white/[0.12] bg-[#060607]/95 text-white shadow-[0_32px_96px_rgba(0,0,0,0.9)] backdrop-blur-2xl">
+        {/* Band 1: Compact Header Bar + indeterminate hairline strictly during active probe */}
+        <div className="relative flex items-center justify-between gap-3 px-4 py-3">
+          {health.probing && (
+            <div
+              className="pointer-events-none absolute top-0 right-0 left-0 h-px overflow-hidden"
+              aria-hidden="true"
+            >
+              <div className="telemetry-scan-line h-full w-1/3 bg-gradient-to-r from-transparent via-white/80 to-transparent" />
             </div>
+          )}
+
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
+            <h2
+              id="wake-modal-title"
+              className="truncate font-mono text-xs font-medium tracking-[0.12em] text-neutral-100"
+            >
+              {headerTitle}
+            </h2>
           </div>
 
-          <button
-            type="button"
-            onClick={onDismiss}
-            aria-label="Dismiss wake modal and keep photo"
-            className="inline-flex min-h-[44px] min-w-[44px] -mt-1.5 -mr-1.5 cursor-pointer items-center justify-center rounded-lg text-neutral-400 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {showStopwatch && (
+              <span
+                data-testid="wake-elapsed-clock"
+                className="font-mono text-xs tabular-nums text-neutral-200"
+              >
+                {formatElapsedMmSs(elapsedMs)}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={onDismiss}
+              aria-label="Close telemetry modal"
+              className="-mr-2 inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg text-neutral-400 transition-colors hover:bg-white/[0.06] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
-        <p
-          id="wake-modal-desc"
-          className="mt-3 text-xs leading-relaxed text-neutral-300 sm:text-[13px]"
-        >
-          {mode === "upload"
-            ? "Our vision backend sleeps after 15 minutes of inactivity. Booting usually takes 25–55 seconds — your selected photo and message remain safely preserved."
-            : "Our vision backend is spinning up from sleep. Once awake, portrait conversion runs in about a second."}
-        </p>
+        {/* Band 2: Live Signal Matrix */}
+        <div className="px-4 py-3.5">
+          <dl className="grid grid-cols-[96px_1fr] items-baseline gap-y-2.5 font-mono text-xs">
+            <dt className="text-[11px] tracking-wide text-neutral-500">
+              CONTAINER
+            </dt>
+            <dd
+              data-testid="telemetry-container"
+              className={`text-right tabular-nums ${containerTone}`}
+            >
+              {containerValue}
+            </dd>
 
-        {/* Live elapsed + ETA counters */}
-        <div className="mt-4 rounded-xl border border-white/10 bg-black/65 p-3.5">
-          <div className="flex items-center justify-between gap-2 font-mono text-xs tabular-nums">
-            <span className="text-neutral-200">
-              Elapsed: <strong className="text-white">{elapsedSec}s</strong>
-            </span>
-            <span className="text-[#a5d8ff]">
-              {remainingSec > 2
-                ? `Come back in ~${remainingSec}s`
-                : "Finalizing boot…"}
-            </span>
-          </div>
+            <dt className="text-[11px] tracking-wide text-neutral-500">
+              DATABASE
+            </dt>
+            <dd
+              data-testid="telemetry-database"
+              title={health.dbError ?? undefined}
+              className={`text-right tabular-nums ${dbTone}`}
+            >
+              {dbValue}
+            </dd>
 
-          <div
-            className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(progressRatio * 100)}
+            <dt className="text-[11px] tracking-wide text-neutral-500">
+              VISION
+            </dt>
+            <dd
+              data-testid="telemetry-vision"
+              className={`text-right tabular-nums ${visionTone}`}
+            >
+              {visionValue}
+            </dd>
+          </dl>
+        </div>
+
+        {/* Band 3: Live Probe Strip */}
+        <div className="bg-white/[0.02] px-4 py-2.5">
+          <p
+            data-testid="wake-probe-strip"
+            className="truncate font-mono text-[11px] tabular-nums text-neutral-400"
           >
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-[#38bdf8] via-[#a5d8ff] to-emerald-400 transition-all duration-300 ease-out"
-              style={{ width: `${Math.max(6, Math.round(progressRatio * 100))}%` }}
-            />
-          </div>
+            {probeStripText}
+          </p>
+        </div>
 
-          <ol className="mt-3.5 flex flex-col gap-2">
-            {BOOT_STEPS.map((label, idx) => {
-              const isDone = idx < activeStep;
-              const isCurrent = idx === activeStep;
-              return (
-                <li
-                  key={label}
-                  className={`flex items-center gap-2.5 text-xs transition-colors ${
-                    isDone
-                      ? "text-emerald-300"
-                      : isCurrent
-                        ? "font-medium text-white"
-                        : "text-neutral-500"
+        {/* Band 4: Minimal Action Bar */}
+        <div className="flex flex-col gap-2 px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {hasQueuedUpload && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoResumeEnabled}
+                  aria-label="Toggle auto-convert when server wakes"
+                  onClick={() => onToggleAutoResume(!autoResumeEnabled)}
+                  className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2 font-mono text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:px-2.5 ${
+                    autoResumeEnabled
+                      ? "border-white/30 bg-white/[0.09] text-neutral-100"
+                      : "border-white/[0.1] bg-transparent text-neutral-500 hover:text-neutral-300"
                   }`}
                 >
                   <span
-                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${
-                      isDone
-                        ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-300"
-                        : isCurrent
-                          ? "border-[#a5d8ff]/60 bg-[#38bdf8]/15 text-[#a5d8ff]"
-                          : "border-white/15 bg-white/5 text-neutral-500"
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      autoResumeEnabled ? "bg-emerald-400" : "bg-neutral-600"
+                    }`}
+                  />
+                  <span>Auto-convert</span>
+                </button>
+
+                {notifyPermission !== "unsupported" && (
+                  <button
+                    type="button"
+                    onClick={
+                      notifyPermission === "granted"
+                        ? undefined
+                        : () => void handleRequestNotify()
+                    }
+                    disabled={notifyPermission === "granted"}
+                    aria-label={
+                      notifyPermission === "granted"
+                        ? "Desktop notification enabled"
+                        : "Notify when server is ready"
+                    }
+                    title={
+                      notifyPermission === "granted"
+                        ? "Notifications enabled"
+                        : "Notify when server is ready"
+                    }
+                    className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
+                      notifyPermission === "granted"
+                        ? "border-white/25 bg-white/[0.08] text-emerald-300"
+                        : "cursor-pointer border-white/[0.12] bg-transparent text-neutral-400 hover:border-white/25 hover:text-white"
                     }`}
                   >
-                    {isDone ? (
-                      <Check className="h-3 w-3" aria-hidden="true" />
-                    ) : isCurrent ? (
-                      <Loader2
-                        className="h-3 w-3 animate-spin"
-                        aria-hidden="true"
-                      />
+                    {notifyPermission === "granted" ? (
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
                     ) : (
-                      <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                      <Bell className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
-                  </span>
-                  <span>{label}</span>
-                </li>
-              );
-            })}
-          </ol>
-        </div>
-
-        {/* Auto-retry switch */}
-        <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-neutral-100">
-              Auto-retry every 4s
-            </p>
-            <p className="text-[11px] text-neutral-400">
-              {mode === "upload"
-                ? "Automatically converts as soon as the server replies"
-                : "Marks Engine Ready automatically when awake"}
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={autoRetryEnabled}
-            aria-label="Toggle auto-retry every 4 seconds"
-            onClick={() => onToggleAutoRetry(!autoRetryEnabled)}
-            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${
-              autoRetryEnabled
-                ? "border-emerald-400/50 bg-emerald-500/30"
-                : "border-white/20 bg-white/10"
-            }`}
-          >
-            <span
-              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
-                autoRetryEnabled ? "translate-x-6" : "translate-x-1"
-              }`}
-            />
-          </button>
-        </div>
-
-        {/* Action controls */}
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <button
-            ref={retryButtonRef}
-            type="button"
-            onClick={onRetryNow}
-            disabled={retryingNow}
-            className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#e2e8f0] px-4 text-xs font-medium text-neutral-950 transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-wait disabled:opacity-75"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${retryingNow ? "animate-spin" : ""}`}
-              aria-hidden="true"
-            />
-            <span>{retryingNow ? "Checking…" : "Retry Now"}</span>
-          </button>
-
-          {notifyPermission !== "unsupported" &&
-            notifyPermission !== "granted" && (
-              <button
-                type="button"
-                onClick={handleRequestNotify}
-                className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 text-xs font-medium text-neutral-200 transition-colors hover:border-white/30 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-              >
-                <Bell className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Notify me</span>
-              </button>
+                  </button>
+                )}
+              </div>
             )}
 
-          <button
-            type="button"
-            onClick={onDismiss}
-            className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg border border-white/15 bg-transparent px-3.5 text-xs font-medium text-neutral-300 transition-colors hover:border-white/30 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-          >
-            {mode === "upload" ? "Cancel & Keep Photo" : "Dismiss"}
-          </button>
+            <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={onDismiss}
+                className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-md px-2 text-xs text-neutral-400 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:px-2.5"
+              >
+                Dismiss
+              </button>
+
+              {isOnline && hasQueuedUpload ? (
+                <button
+                  ref={primaryButtonRef}
+                  type="button"
+                  onClick={onConvertNow}
+                  className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-white px-3 text-xs font-medium text-neutral-950 transition-colors hover:bg-neutral-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:px-3.5"
+                >
+                  <span>Convert now</span>
+                </button>
+              ) : (
+                <button
+                  ref={primaryButtonRef}
+                  type="button"
+                  onClick={() => void probeEngineHealth()}
+                  disabled={health.probing || isOffline}
+                  className="inline-flex min-h-[40px] shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-md bg-white px-3 text-xs font-medium text-neutral-950 transition-colors hover:bg-neutral-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:cursor-wait disabled:opacity-55 sm:px-3.5"
+                >
+                  {health.probing && (
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{health.probing ? "Checking…" : "Check now"}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {hasQueuedUpload && (
+            <p className="text-[11px] text-neutral-500">
+              Photo &amp; form stay saved while you wait.
+            </p>
+          )}
         </div>
       </div>
     </div>
