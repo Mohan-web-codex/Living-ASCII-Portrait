@@ -1,12 +1,18 @@
 import { NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const BACKEND_URL = (
   process.env.BACKEND_API_URL || "http://127.0.0.1:8000"
 ).replace(/\/+$/, "");
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store, max-age=0" };
+const WAKING_HEADERS = {
+  ...NO_STORE_HEADERS,
+  "X-Cold-Start": "1",
+  "Retry-After": "5",
+};
 const TRANSIENT_STATUSES = new Set([502, 503, 504]);
 const RETRY_DELAY_MS = 2500;
 const FRIENDLY_BUSY_MSG =
@@ -85,11 +91,15 @@ export async function POST(request: Request) {
 
     const contentType = (lastResponse.headers.get("content-type") || "").toLowerCase();
     if (contentType.includes("application/json")) {
-      const data = await lastResponse.json();
-      return NextResponse.json(data, {
-        status: lastResponse.status,
-        headers: NO_STORE_HEADERS,
-      });
+      const data = (await lastResponse.json()) as Record<string, unknown>;
+      const isWaking = TRANSIENT_STATUSES.has(lastResponse.status);
+      return NextResponse.json(
+        isWaking ? { ...data, code: data.code || "BACKEND_WAKING" } : data,
+        {
+          status: lastResponse.status,
+          headers: isWaking ? WAKING_HEADERS : NO_STORE_HEADERS,
+        }
+      );
     }
 
     const text = await lastResponse.text();
@@ -98,8 +108,8 @@ export async function POST(request: Request) {
         ? lastResponse.status
         : 502;
       return NextResponse.json(
-        { detail: FRIENDLY_BUSY_MSG },
-        { status, headers: NO_STORE_HEADERS },
+        { detail: FRIENDLY_BUSY_MSG, code: "BACKEND_WAKING" },
+        { status, headers: WAKING_HEADERS }
       );
     }
 
@@ -115,8 +125,9 @@ export async function POST(request: Request) {
         detail: timedOut
           ? "Portrait conversion timed out while the engine was waking up. Please try again."
           : FRIENDLY_BUSY_MSG,
+        code: "BACKEND_WAKING",
       },
-      { status: timedOut ? 504 : 502, headers: NO_STORE_HEADERS },
+      { status: timedOut ? 504 : 502, headers: WAKING_HEADERS },
     );
   } finally {
     clearTimeout(timeout);
