@@ -78,6 +78,49 @@ def test_health_endpoint(client: TestClient) -> None:
     assert body["pillow"] is True
     assert body["numpy"] is True
     assert body["engineVersion"] == 4
+    assert isinstance(body["modelsReady"], bool)
+
+
+def test_health_endpoint_non_blocking_during_warmup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GET /api/health must respond immediately without blocking on DB init or CV model warmup."""
+    import threading
+    import time
+
+    from app import main as main_mod
+    from app.storage import PortraitStorage
+
+    release_warmup = threading.Event()
+    warming_entered = threading.Event()
+
+    def _slow_warmup() -> None:
+        warming_entered.set()
+        release_warmup.wait(timeout=3.0)
+
+    db_file = tmp_path / "fast_health.db"
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("PORTRAIT_DB_PATH", str(db_file))
+    test_storage = PortraitStorage(database_url=None, sqlite_path=db_file)
+    monkeypatch.setattr(test_storage, "init_db", lambda: release_warmup.wait(timeout=3.0))
+    monkeypatch.setattr(main_mod, "storage", test_storage)
+    monkeypatch.setattr(main_mod, "warmup_vision_models", _slow_warmup)
+    monkeypatch.setattr(main_mod, "are_vision_models_ready", lambda: False)
+
+    try:
+        t0 = time.perf_counter()
+        with TestClient(main_mod.app) as fast_client:
+            res = fast_client.get("/api/health")
+            elapsed = time.perf_counter() - t0
+            assert res.status_code == 200
+            body = res.json()
+            assert body["status"] == "ok"
+            assert body["engineVersion"] == 4
+            assert body["modelsReady"] is False
+            assert body["vision"] in ("mediapipe", "opencv")
+            assert elapsed < 0.35, f"Startup + /api/health blocked for {elapsed:.3f}s"
+    finally:
+        release_warmup.set()
 
 
 @pytest.mark.parametrize(
