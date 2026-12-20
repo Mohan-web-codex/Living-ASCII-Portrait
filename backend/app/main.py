@@ -19,7 +19,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.concurrency import run_in_threadpool
 
-from .ascii_engine import convert_image_to_ascii, get_active_vision_backend, warmup_vision_models
+from .ascii_engine import (
+    are_vision_models_ready,
+    convert_image_to_ascii,
+    peek_vision_backend,
+    warmup_vision_models,
+)
 from .schemas import (
     RESERVED_SLUGS,
     HealthResponse,
@@ -104,14 +109,31 @@ storage = PortraitStorage()
 rate_limiter = SlidingWindowRateLimiter()
 
 
+def _background_startup(target_storage: PortraitStorage) -> None:
+    """Initialize DB schema and CV models in background so /api/health stays instant (<50ms)."""
+    try:
+        target_storage.init_db()
+    except Exception:
+        pass
+    try:
+        warmup_vision_models()
+    except Exception:
+        pass
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    await run_in_threadpool(storage.init_db)
-    await run_in_threadpool(warmup_vision_models)
+    target_storage = storage
+    threading.Thread(
+        target=_background_startup,
+        args=(target_storage,),
+        name="living-ascii-warmup",
+        daemon=True,
+    ).start()
     try:
         yield
     finally:
-        await run_in_threadpool(storage.close_pool)
+        await run_in_threadpool(target_storage.close_pool)
 
 
 app = FastAPI(
@@ -161,10 +183,11 @@ def health_check(response: Response) -> HealthResponse:
     return HealthResponse(
         status="ok",
         storage=storage.backend_kind,
-        vision=get_active_vision_backend(),
+        vision=peek_vision_backend(),
         pillow=bool(PIL.__version__),
         numpy=bool(np.__version__),
         engineVersion=4,
+        modelsReady=are_vision_models_ready(),
     )
 
 
