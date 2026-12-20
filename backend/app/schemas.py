@@ -111,6 +111,7 @@ class HealthResponse(BaseModel):
     pillow: bool
     numpy: bool
     engineVersion: int = 4
+    modelsReady: bool = False
 
 
 class PortraitResponse(BaseModel):

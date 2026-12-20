@@ -163,6 +163,31 @@ def warmup_vision_models() -> None:
     _init_haar_cascades()
 
 
+def are_vision_models_ready() -> bool:
+    """Return True once MediaPipe runners and OpenCV Haar cascades finish initializing."""
+    return _VISION_INITIALIZED and _CASCADES_INITIALIZED
+
+
+def peek_vision_backend() -> str:
+    """Inspect active or configured vision backend without blocking /api/health."""
+    if _VISION_INITIALIZED:
+        if _FACE_LANDMARKER is not None or _BINARY_SEGMENTER is not None or _MULTICLASS_SEGMENTER is not None:
+            return "mediapipe"
+        return "opencv"
+    if (
+        mp is not None
+        and mp_vision is not None
+        and BaseOptions is not None
+        and (
+            FACE_MODEL_PATH.exists()
+            or BINARY_SEG_PATH.exists()
+            or MULTICLASS_SEG_PATH.exists()
+        )
+    ):
+        return "mediapipe"
+    return "opencv"
+
+
 def get_active_vision_backend() -> str:
     _init_vision_runners()
     if _FACE_LANDMARKER is not None or _BINARY_SEGMENTER is not None or _MULTICLASS_SEGMENTER is not None:
