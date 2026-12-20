@@ -7,18 +7,45 @@ const BACKEND_URL = (
 ).replace(/\/+$/, "");
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store, max-age=0" };
-const WAKING_HEADERS = {
-  ...NO_STORE_HEADERS,
-  "X-Cold-Start": "1",
-  "Retry-After": "4",
-};
 const HEALTH_TIMEOUT_MS = 5500;
-const COLD_START_LATENCY_MS = 2500;
+
+type WakeReason =
+  | "render_wake_page"
+  | "timeout"
+  | "bad_gateway"
+  | "network_error";
+
+type BootPhase = "starting_db" | "loading_models" | "ready";
 
 function isHtmlLike(contentType: string, text: string): boolean {
   if (contentType.includes("text/html")) return true;
   const trimmed = text.trimStart();
   return trimmed.startsWith("<") || /<!doctype\s+html/i.test(trimmed);
+}
+
+function wakingResponse(
+  httpStatus: number,
+  reason: WakeReason,
+  latencyMs: number
+) {
+  return NextResponse.json(
+    {
+      reachable: false,
+      state: "container_waking" as const,
+      httpStatus,
+      reason,
+      latencyMs,
+      checkedAt: new Date().toISOString(),
+    },
+    {
+      status: httpStatus === 504 ? 504 : 503,
+      headers: {
+        ...NO_STORE_HEADERS,
+        "X-Cold-Start": "1",
+        "Retry-After": "3",
+      },
+    }
+  );
 }
 
 export async function GET() {
@@ -32,77 +59,91 @@ export async function GET() {
       signal: controller.signal,
     });
     const latencyMs = Math.max(1, Date.now() - startedAt);
-    const contentType = (upstream.headers.get("content-type") || "").toLowerCase();
+    const contentType = (
+      upstream.headers.get("content-type") || ""
+    ).toLowerCase();
     const rawBody = await upstream.text();
 
-    if (
-      !upstream.ok ||
-      [502, 503, 504].includes(upstream.status) ||
-      isHtmlLike(contentType, rawBody)
-    ) {
-      return NextResponse.json(
-        {
-          status: "waking",
-          coldStart: true,
-          latencyMs,
-          modelsReady: false,
-        },
-        { status: 503, headers: WAKING_HEADERS }
+    if (isHtmlLike(contentType, rawBody)) {
+      return wakingResponse(
+        upstream.status || 502,
+        "render_wake_page",
+        latencyMs
       );
+    }
+
+    if (!upstream.ok || [502, 503, 504].includes(upstream.status)) {
+      return wakingResponse(upstream.status || 502, "bad_gateway", latencyMs);
     }
 
     let parsed: Record<string, unknown> = {};
     try {
       parsed = JSON.parse(rawBody) as Record<string, unknown>;
     } catch {
-      return NextResponse.json(
-        {
-          status: "waking",
-          coldStart: true,
-          latencyMs,
-          modelsReady: false,
-        },
-        { status: 503, headers: WAKING_HEADERS }
-      );
+      return wakingResponse(502, "bad_gateway", latencyMs);
     }
 
-    const slowBoot = latencyMs > COLD_START_LATENCY_MS;
     if (parsed.status !== "ok") {
-      return NextResponse.json(
-        {
-          status: "waking",
-          coldStart: true,
-          latencyMs,
-          modelsReady: Boolean(parsed.modelsReady),
-        },
-        { status: 503, headers: WAKING_HEADERS }
-      );
+      return wakingResponse(upstream.status || 502, "bad_gateway", latencyMs);
     }
+
+    const dbReady = Boolean(parsed.dbReady);
+    const dbError =
+      typeof parsed.dbError === "string" && parsed.dbError.length > 0
+        ? parsed.dbError
+        : null;
+    const modelsReady = Boolean(parsed.modelsReady);
+    const rawPhase = parsed.phase;
+    const phase: BootPhase =
+      rawPhase === "starting_db" ||
+      rawPhase === "loading_models" ||
+      rawPhase === "ready"
+        ? rawPhase
+        : !dbReady
+          ? "starting_db"
+          : !modelsReady
+            ? "loading_models"
+            : "ready";
+
+    const state =
+      dbReady && modelsReady && phase === "ready" ? "ready" : "initializing";
+    const uptimeMs =
+      typeof parsed.uptimeMs === "number" && Number.isFinite(parsed.uptimeMs)
+        ? Math.max(0, Math.round(parsed.uptimeMs))
+        : 0;
+    const engineVersion =
+      typeof parsed.engineVersion === "number" &&
+      Number.isFinite(parsed.engineVersion)
+        ? parsed.engineVersion
+        : 4;
 
     return NextResponse.json(
       {
-        ...parsed,
-        status: "ok",
-        coldStart: slowBoot,
+        reachable: true,
+        state,
+        httpStatus: upstream.status,
+        phase,
+        dbReady,
+        dbError,
+        modelsReady,
+        uptimeMs,
+        engineVersion,
+        storage: typeof parsed.storage === "string" ? parsed.storage : undefined,
         latencyMs,
+        checkedAt: new Date().toISOString(),
       },
       {
         status: 200,
-        headers: slowBoot
-          ? { ...NO_STORE_HEADERS, "X-Cold-Start": "1" }
-          : NO_STORE_HEADERS,
+        headers: NO_STORE_HEADERS,
       }
     );
-  } catch {
+  } catch (err: unknown) {
     const latencyMs = Math.max(1, Date.now() - startedAt);
-    return NextResponse.json(
-      {
-        status: "waking",
-        coldStart: true,
-        latencyMs,
-        modelsReady: false,
-      },
-      { status: 503, headers: WAKING_HEADERS }
+    const timedOut = err instanceof Error && err.name === "AbortError";
+    return wakingResponse(
+      timedOut ? 504 : 502,
+      timedOut ? "timeout" : "network_error",
+      latencyMs
     );
   } finally {
     clearTimeout(timeout);
