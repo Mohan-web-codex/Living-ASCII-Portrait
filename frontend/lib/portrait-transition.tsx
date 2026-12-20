@@ -13,6 +13,12 @@ import {
   AsciiConversionLoader,
   type LoaderPhase,
 } from "@/components/AsciiConversionLoader";
+import {
+  BackendWakeModal,
+  readColdStartEstimateMs,
+  recordColdStartDurationMs,
+} from "@/components/BackendWakeModal";
+import { FeedbackProvider, useFeedback } from "@/components/FeedbackToast";
 import { optimizeImageForUpload } from "@/lib/image-optimize";
 import type { PortraitRecord, PortraitUploadPayload } from "@/types/portrait";
 
@@ -27,35 +33,54 @@ interface TransitionState {
   recipientName: string;
 }
 
+interface WakeModalState {
+  open: boolean;
+  mode: "upload" | "health";
+  startedAtMs: number;
+  estimatedTotalMs: number;
+  autoRetryEnabled: boolean;
+  retryingNow: boolean;
+}
+
 interface PortraitTransitionContextValue {
   startConversion: (
     payload: PortraitUploadPayload,
     previewUrl: string | null,
     onError: (message: string) => void,
   ) => void;
-  consumeCachedPortrait: (slug: string) => PortraitRecord | null;
+  consumeCachedPortrait: (
+    slug: string,
+    includeSessionStorage?: boolean,
+  ) => PortraitRecord | null;
   notifyPortraitMounted: (slug: string) => void;
   isWaitingForEntrance: (slug: string) => boolean;
   subscribeEntranceStart: (cb: () => void) => () => void;
+  subscribeEngineAwake: (cb: () => void) => () => void;
+  openWakeModal: () => void;
+  isBusy: boolean;
 }
 
 const PortraitTransitionContext =
   createContext<PortraitTransitionContextValue | null>(null);
 
 const CACHE_KEY_PREFIX = "living_ascii_portrait:";
+const COLD_START_THRESHOLD_MS = 5000;
+const WAKE_POLL_INTERVAL_MS = 4000;
 
 function easeInOutQuad(t: number): number {
   const x = Math.max(0, Math.min(1, t));
   return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
 }
 
-export function PortraitTransitionProvider({
+function PortraitTransitionInner({
   children,
 }: {
   children: React.ReactNode;
 }) {
   const router = useRouter();
   const pathname = usePathname();
+  const { pushToast } = useFeedback();
+
   const [state, setState] = useState<TransitionState>({
     stage: "idle",
     progress: 0,
@@ -65,6 +90,15 @@ export function PortraitTransitionProvider({
     recipientName: "",
   });
 
+  const [wakeState, setWakeState] = useState<WakeModalState>({
+    open: false,
+    mode: "health",
+    startedAtMs: 0,
+    estimatedTotalMs: 45_000,
+    autoRetryEnabled: true,
+    retryingNow: false,
+  });
+
   const memoryCacheRef = useRef<Map<string, PortraitRecord>>(new Map());
   const loaderPreviewUrlRef = useRef<string | null>(null);
   const progressRafRef = useRef<number>(0);
@@ -72,15 +106,59 @@ export function PortraitTransitionProvider({
   const readySignaledRef = useRef<boolean>(false);
   const entranceReleasedRef = useRef<boolean>(false);
   const entranceListenersRef = useRef<Set<() => void>>(new Set());
+  const engineAwakeListenersRef = useRef<Set<() => void>>(new Set());
   const waitingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const navSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wakePendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const stageRef = useRef<TransitionStage>("idle");
+  const wakeStateRef = useRef<WakeModalState>(wakeState);
+  const pendingSubmissionRef = useRef<{
+    payload: PortraitUploadPayload;
+    previewUrl: string | null;
+    onError: (message: string) => void;
+  } | null>(null);
 
   useEffect(() => {
     stageRef.current = state.stage;
   }, [state.stage]);
+
+  useEffect(() => {
+    wakeStateRef.current = wakeState;
+  }, [wakeState]);
+
+  const notifyEngineAwake = useCallback(() => {
+    for (const cb of engineAwakeListenersRef.current) {
+      try {
+        cb();
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }, []);
+
+  const subscribeEngineAwake = useCallback((cb: () => void) => {
+    engineAwakeListenersRef.current.add(cb);
+    return () => {
+      engineAwakeListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const maybeNotifyDesktop = useCallback((title: string, body: string) => {
+    if (
+      typeof document !== "undefined" &&
+      document.hidden &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted"
+    ) {
+      try {
+        new Notification(title, { body });
+      } catch {
+        // ignore browser notification restriction
+      }
+    }
+  }, []);
 
   const revokeLoaderPreview = useCallback(() => {
     if (loaderPreviewUrlRef.current) {
@@ -105,6 +183,10 @@ export function PortraitTransitionProvider({
     if (navSafetyTimerRef.current) {
       clearTimeout(navSafetyTimerRef.current);
       navSafetyTimerRef.current = null;
+    }
+    if (wakePendingTimerRef.current) {
+      clearTimeout(wakePendingTimerRef.current);
+      wakePendingTimerRef.current = null;
     }
   }, []);
 
@@ -202,10 +284,10 @@ export function PortraitTransitionProvider({
   }, []);
 
   const consumeCachedPortrait = useCallback(
-    (slug: string): PortraitRecord | null => {
+    (slug: string, includeSessionStorage = false): PortraitRecord | null => {
       const mem = memoryCacheRef.current.get(slug);
       if (mem) return mem;
-      if (typeof window !== "undefined") {
+      if (includeSessionStorage && typeof window !== "undefined") {
         try {
           const raw = window.sessionStorage.getItem(`${CACHE_KEY_PREFIX}${slug}`);
           if (raw) {
@@ -246,6 +328,14 @@ export function PortraitTransitionProvider({
       cleanupTimers();
       revokeLoaderPreview();
       abortRef.current?.abort();
+      pendingSubmissionRef.current = {
+        payload,
+        previewUrl: _previewUrl,
+        onError,
+      };
+      setWakeState((prev) =>
+        prev.open ? { ...prev, open: false, retryingNow: false } : prev
+      );
 
       const ownedPreviewUrl = URL.createObjectURL(payload.file);
       loaderPreviewUrlRef.current = ownedPreviewUrl;
@@ -260,6 +350,7 @@ export function PortraitTransitionProvider({
         "(prefers-reduced-motion: reduce)",
       ).matches;
       const minShowcaseMs = reducedMotion ? 220 : 900;
+      const requestStartedWallMs = Date.now();
       const startedAt = performance.now();
       let lastNow = startedAt;
 
@@ -270,6 +361,21 @@ export function PortraitTransitionProvider({
       let finishStartedAt = 0;
       let finishStartProgress = 0;
       let completingDispatched = false;
+
+      wakePendingTimerRef.current = setTimeout(() => {
+        if (apiDone || apiFailed || controller.signal.aborted) return;
+        setWakeState((prev) => ({
+          open: true,
+          mode: "upload",
+          startedAtMs:
+            prev.open && prev.startedAtMs
+              ? prev.startedAtMs
+              : requestStartedWallMs,
+          estimatedTotalMs: readColdStartEstimateMs(),
+          autoRetryEnabled: prev.autoRetryEnabled,
+          retryingNow: false,
+        }));
+      }, COLD_START_THRESHOLD_MS);
 
       setState({
         stage: "uploading",
@@ -390,13 +496,77 @@ export function PortraitTransitionProvider({
             signal: controller.signal,
           });
           const data = await res.json().catch(() => null);
+          const coldHeader = res.headers.get("X-Cold-Start") === "1";
+          const codeStr =
+            data && typeof data.code === "string" ? data.code : "";
+          const isWakingStatus =
+            [502, 503, 504].includes(res.status) ||
+            coldHeader ||
+            codeStr === "BACKEND_WAKING";
+
           if (!res.ok || !data || !data.slug) {
+            if (isWakingStatus && !controller.signal.aborted) {
+              apiFailed = true;
+              cleanupTimers();
+              revokeLoaderPreview();
+              setState({
+                stage: "idle",
+                progress: 0,
+                elapsedMs: 0,
+                previewUrl: null,
+                fileName: "",
+                recipientName: "",
+              });
+              setWakeState((prev) => ({
+                open: true,
+                mode: "upload",
+                startedAtMs:
+                  prev.open && prev.startedAtMs
+                    ? prev.startedAtMs
+                    : requestStartedWallMs,
+                estimatedTotalMs: readColdStartEstimateMs(),
+                autoRetryEnabled: prev.autoRetryEnabled,
+                retryingNow: false,
+              }));
+              return;
+            }
+
             const detail =
               data && typeof data.detail === "string"
                 ? data.detail
                 : `Conversion failed (HTTP ${res.status}).`;
-            throw new Error(detail);
+            const err = new Error(detail) as Error & { status?: number };
+            err.status = res.status;
+            throw err;
           }
+
+          if (wakePendingTimerRef.current) {
+            clearTimeout(wakePendingTimerRef.current);
+            wakePendingTimerRef.current = null;
+          }
+          if (wakeStateRef.current.open) {
+            const totalElapsed =
+              Date.now() -
+              (wakeStateRef.current.startedAtMs || requestStartedWallMs);
+            recordColdStartDurationMs(totalElapsed);
+            setWakeState((prev) => ({
+              ...prev,
+              open: false,
+              retryingNow: false,
+            }));
+            maybeNotifyDesktop(
+              "Living ASCII Portrait Ready",
+              `Portrait for ${payload.recipientName} is ready to view.`
+            );
+            pushToast({
+              id: "wake-upload-success",
+              variant: "success",
+              title: "ASCII Engine Ready",
+              description: "Your portrait finished converting.",
+            });
+          }
+          notifyEngineAwake();
+          pendingSubmissionRef.current = null;
 
           const record = data as PortraitRecord;
           memoryCacheRef.current.set(record.slug, record);
@@ -424,16 +594,182 @@ export function PortraitTransitionProvider({
             fileName: "",
             recipientName: "",
           });
+
+          const online =
+            typeof navigator === "undefined" ? true : navigator.onLine;
+          const isNetworkError =
+            err instanceof TypeError ||
+            (err instanceof Error &&
+              /failed to fetch|network/i.test(err.message));
+
+          if (isNetworkError && online) {
+            setWakeState((prev) => ({
+              open: true,
+              mode: "upload",
+              startedAtMs:
+                prev.open && prev.startedAtMs
+                  ? prev.startedAtMs
+                  : requestStartedWallMs,
+              estimatedTotalMs: readColdStartEstimateMs(),
+              autoRetryEnabled: prev.autoRetryEnabled,
+              retryingNow: false,
+            }));
+            return;
+          }
+
           const message =
             err instanceof Error
               ? err.message
               : "Something went wrong converting your portrait. Please try again.";
+          const status =
+            err && typeof (err as { status?: unknown }).status === "number"
+              ? (err as { status: number }).status
+              : 0;
+          pushToast({
+            id: "conversion-error-toast",
+            variant: status === 429 ? "warning" : "error",
+            title:
+              status === 429
+                ? "Too many requests"
+                : !online
+                  ? "No internet connection"
+                  : "Conversion failed",
+            description: message,
+          });
           onError(message);
         }
       })();
     },
-    [beginReveal, cleanupTimers, revokeLoaderPreview, router],
+    [
+      beginReveal,
+      cleanupTimers,
+      maybeNotifyDesktop,
+      notifyEngineAwake,
+      pushToast,
+      revokeLoaderPreview,
+      router,
+    ],
   );
+
+  const probeHealthOnce = useCallback(
+    async (manual: boolean) => {
+      if (wakeStateRef.current.retryingNow && manual) return;
+      if (manual) {
+        setWakeState((prev) => ({ ...prev, retryingNow: true }));
+      }
+      try {
+        const res = await fetch("/api/health", { cache: "no-store" });
+        const body = (await res.json().catch(() => null)) as {
+          status?: string;
+        } | null;
+
+        if (res.ok && body?.status === "ok") {
+          const startedAt = wakeStateRef.current.startedAtMs;
+          if (startedAt > 0) {
+            recordColdStartDurationMs(Date.now() - startedAt);
+          }
+          notifyEngineAwake();
+          const saved = pendingSubmissionRef.current;
+          const mode = wakeStateRef.current.mode;
+          setWakeState((prev) => ({
+            ...prev,
+            open: false,
+            retryingNow: false,
+          }));
+          maybeNotifyDesktop(
+            "Living ASCII Engine Ready",
+            "The vision server is awake and ready."
+          );
+          if (mode === "upload" && saved) {
+            pushToast({
+              id: "wake-auto-resume",
+              variant: "success",
+              title: "ASCII Engine Ready",
+              description: "Resuming portrait conversion now…",
+            });
+            startConversion(saved.payload, saved.previewUrl, saved.onError);
+          } else {
+            pushToast({
+              id: "wake-ready-toast",
+              variant: "success",
+              title: "ASCII Engine Ready",
+              description: "Conversion requests will now run immediately.",
+            });
+          }
+          return;
+        }
+
+        if (manual) {
+          pushToast({
+            id: "wake-still-booting",
+            variant: "info",
+            title: "Still waking up",
+            description:
+              "Cloud server is still booting — auto-retry checks every 4s.",
+          });
+        }
+      } catch {
+        if (manual) {
+          pushToast({
+            id: "wake-retry-network",
+            variant: "warning",
+            title: "Connection check timed out",
+            description: "We will keep checking every 4 seconds automatically.",
+          });
+        }
+      } finally {
+        setWakeState((prev) =>
+          prev.retryingNow ? { ...prev, retryingNow: false } : prev
+        );
+      }
+    },
+    [maybeNotifyDesktop, notifyEngineAwake, pushToast, startConversion]
+  );
+
+  // 4-second Auto-Retry health polling while BackendWakeModal is open
+  useEffect(() => {
+    if (!wakeState.open || !wakeState.autoRetryEnabled) return;
+    const id = window.setInterval(() => {
+      void probeHealthOnce(false);
+    }, WAKE_POLL_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, [wakeState.open, wakeState.autoRetryEnabled, probeHealthOnce]);
+
+  const openWakeModal = useCallback(() => {
+    setWakeState((prev) => ({
+      open: true,
+      mode: pendingSubmissionRef.current ? "upload" : "health",
+      startedAtMs: prev.open && prev.startedAtMs ? prev.startedAtMs : Date.now(),
+      estimatedTotalMs: readColdStartEstimateMs(),
+      autoRetryEnabled: prev.autoRetryEnabled,
+      retryingNow: false,
+    }));
+  }, []);
+
+  const dismissWakeModal = useCallback(() => {
+    const wasUpload = wakeStateRef.current.mode === "upload";
+    if (wasUpload && abortRef.current && stageRef.current === "uploading") {
+      abortRef.current.abort();
+      cleanupTimers();
+      revokeLoaderPreview();
+      setState({
+        stage: "idle",
+        progress: 0,
+        elapsedMs: 0,
+        previewUrl: null,
+        fileName: "",
+        recipientName: "",
+      });
+      pushToast({
+        id: "wake-dismiss-toast",
+        variant: "info",
+        title: "Conversion paused",
+        description:
+          "Your photo and message remain saved — click Convert anytime.",
+      });
+    }
+    setWakeState((prev) => ({ ...prev, open: false, retryingNow: false }));
+  }, [cleanupTimers, pushToast, revokeLoaderPreview]);
 
   return (
     <PortraitTransitionContext.Provider
@@ -443,6 +779,9 @@ export function PortraitTransitionProvider({
         notifyPortraitMounted,
         isWaitingForEntrance,
         subscribeEntranceStart,
+        subscribeEngineAwake,
+        openWakeModal,
+        isBusy: state.stage !== "idle" || wakeState.open,
       }}
     >
       {children}
@@ -458,7 +797,32 @@ export function PortraitTransitionProvider({
           onWipeComplete={handleWipeComplete}
         />
       )}
+      <BackendWakeModal
+        open={wakeState.open}
+        mode={wakeState.mode}
+        startedAtMs={wakeState.startedAtMs}
+        estimatedTotalMs={wakeState.estimatedTotalMs}
+        autoRetryEnabled={wakeState.autoRetryEnabled}
+        retryingNow={wakeState.retryingNow}
+        onToggleAutoRetry={(next) =>
+          setWakeState((prev) => ({ ...prev, autoRetryEnabled: next }))
+        }
+        onRetryNow={() => void probeHealthOnce(true)}
+        onDismiss={dismissWakeModal}
+      />
     </PortraitTransitionContext.Provider>
+  );
+}
+
+export function PortraitTransitionProvider({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
+  return (
+    <FeedbackProvider>
+      <PortraitTransitionInner>{children}</PortraitTransitionInner>
+    </FeedbackProvider>
   );
 }
 
