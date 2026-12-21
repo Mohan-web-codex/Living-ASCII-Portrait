@@ -976,3 +976,44 @@ def test_dark_skin_portrait_clarity(client: TestClient) -> None:
     assert face_mean_idx >= 5.0, f"Dark skin crushed too dark: face_mean_idx={face_mean_idx:.2f}"
     assert skin_mean - crease_min >= 2.0, f"Dark creases lost contrast: skin={skin_mean:.2f}, crease={crease_min:.2f}"
     assert top3_frac <= 0.16, f"Highlight blowout on dark-skin portrait: top3_frac={top3_frac:.3f}"
+
+
+def test_accented_emoji_symbol_and_control_char_metadata(client: TestClient) -> None:
+    """Accented, emoji-only, punctuation-only names and control characters must sanitize cleanly."""
+    assert slugify_name("José Núñez") == "jose-nunez"
+    assert slugify_name("🎉✨🚀") == "portrait"
+    assert slugify_name("!!!---...") == "portrait"
+    assert slugify_name("  \x00\x07\t  ") == "portrait"
+    assert re.fullmatch(r"portrait-[a-z0-9]{3,4}", generate_unique_slug("🎉✨"))
+    assert re.fullmatch(r"portrait-[a-z0-9]{3,4}", generate_unique_slug("!!!"))
+
+    img_bytes = _make_portrait_bytes("PNG", size=(240, 260))
+    r_ctrl = client.post(
+        "/api/portraits",
+        files={"file": ("ctrl.png", img_bytes, "image/png")},
+        data={
+            "recipientName": "  Ana\x00\n  Maria\t ",
+            "occasion": "Custom",
+            "customReason": "Happy\x07\nDay\tTo   You",
+        },
+    )
+    assert r_ctrl.status_code == 201, r_ctrl.text
+    body = r_ctrl.json()
+    assert body["recipientName"] == "Ana Maria"
+    assert body["customReason"] == "Happy Day To You"
+    assert re.fullmatch(r"ana-maria-[a-z0-9]{3,4}", body["slug"])
+
+    r_emoji = client.post(
+        "/api/portraits",
+        files={"file": ("emoji.png", img_bytes, "image/png")},
+        data={"recipientName": "🎉✨", "occasion": "Gift"},
+    )
+    assert r_emoji.status_code == 201, r_emoji.text
+    assert re.fullmatch(r"portrait-[a-z0-9]{3,4}", r_emoji.json()["slug"])
+
+    r_only_ctrl = client.post(
+        "/api/portraits",
+        files={"file": ("empty_ctrl.png", img_bytes, "image/png")},
+        data={"recipientName": "\x00\x1f\n\t", "occasion": "Gift"},
+    )
+    assert r_only_ctrl.status_code == 422
