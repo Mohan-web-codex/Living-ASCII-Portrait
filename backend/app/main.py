@@ -242,10 +242,15 @@ async def create_portrait(
     if content_type and not content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="Uploaded file must be an image.")
 
-    raw_bytes = await file.read()
+    raw_bytes = b""
+    try:
+        raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+    finally:
+        await file.close()
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raw_bytes = b""
         raise HTTPException(status_code=413, detail="Uploaded image exceeds 12 MB limit.")
 
     try:
