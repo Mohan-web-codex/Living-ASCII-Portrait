@@ -33,7 +33,6 @@ export interface EngineHealthSnapshot {
   checkedAt: string | null;
   probeCount: number;
   wakeStartedAt: number | null;
-  nextRetryAt: number | null;
   consecutiveFailures: number;
 }
 
@@ -59,7 +58,6 @@ const SERVER_SNAPSHOT: EngineHealthSnapshot = {
   checkedAt: null,
   probeCount: 0,
   wakeStartedAt: null,
-  nextRetryAt: null,
   consecutiveFailures: 0,
 };
 
@@ -70,7 +68,6 @@ let started = false;
 let inFlightPromise: Promise<EngineHealthSnapshot> | null = null;
 let inFlightAbort: AbortController | null = null;
 let scheduledTimer: number | null = null;
-const awakeCallbacks = new Set<() => void>();
 
 function emit() {
   for (const listener of listeners) {
@@ -128,25 +125,12 @@ function scheduleNextProbe(delayMs = PROBE_INTERVAL_MS) {
   if (typeof window === "undefined") return;
   clearScheduledRetry();
   if (typeof navigator !== "undefined" && !navigator.onLine) {
-    setSnapshot({ nextRetryAt: null });
     return;
   }
-  const targetAt = Date.now() + delayMs;
-  setSnapshot({ nextRetryAt: targetAt });
   scheduledTimer = window.setTimeout(() => {
     scheduledTimer = null;
     void probeEngineHealth();
   }, delayMs);
-}
-
-function notifyAwakeSubscribers() {
-  for (const cb of awakeCallbacks) {
-    try {
-      cb();
-    } catch {
-      // ignore subscriber errors
-    }
-  }
 }
 
 function ensureWakeStarted(preferredStartMs?: number): number {
@@ -183,7 +167,6 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
       state: "offline",
       probing: false,
       reachable: false,
-      nextRetryAt: null,
       checkedAt: new Date().toISOString(),
     });
     return currentSnapshot;
@@ -202,7 +185,6 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
   setSnapshot({
     probing: true,
     probeCount: attemptNum,
-    nextRetryAt: null,
   });
 
   const runProbe = async (): Promise<EngineHealthSnapshot> => {
@@ -236,8 +218,7 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
       if (
         !parsed ||
         parsedReachable === false ||
-        res.status >= 500 ||
-        [502, 503, 504].includes(res.status)
+        res.status >= 500
       ) {
         const reasonRaw = parsed?.reason;
         const reason: WakeReason =
@@ -340,13 +321,8 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
         checkedAt:
           typeof parsed.checkedAt === "string" ? parsed.checkedAt : nowIso,
         wakeStartedAt,
-        nextRetryAt: null,
         consecutiveFailures: 0,
       });
-
-      if (dbReady) {
-        notifyAwakeSubscribers();
-      }
 
       if (!isFullyReady) {
         scheduleNextProbe(PROBE_INTERVAL_MS);
@@ -370,7 +346,6 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
           httpStatus: null,
           latencyMs: measuredLatencyMs,
           checkedAt: new Date().toISOString(),
-          nextRetryAt: null,
         });
         return currentSnapshot;
       }
@@ -451,10 +426,8 @@ export function markEngineConversionSucceeded() {
     httpStatus: 200,
     reason: null,
     wakeStartedAt: null,
-    nextRetryAt: null,
     consecutiveFailures: 0,
   });
-  notifyAwakeSubscribers();
 }
 
 export function initEngineHealthMonitor() {
@@ -479,7 +452,6 @@ export function initEngineHealthMonitor() {
         state: "offline",
         probing: false,
         reachable: false,
-        nextRetryAt: null,
         checkedAt: new Date().toISOString(),
       });
     });
@@ -492,13 +464,6 @@ export function initEngineHealthMonitor() {
   ) {
     void probeEngineHealth();
   }
-}
-
-export function subscribeEngineAwake(cb: () => void): () => void {
-  awakeCallbacks.add(cb);
-  return () => {
-    awakeCallbacks.delete(cb);
-  };
 }
 
 function subscribe(listener: () => void): () => void {
@@ -532,15 +497,4 @@ export function formatLatencyCompact(ms: number | null): string {
   if (ms === null || !Number.isFinite(ms)) return "--";
   if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
   return `${Math.round(ms)}ms`;
-}
-
-export function formatUptimeCompact(ms: number | null): string {
-  if (ms === null || !Number.isFinite(ms)) return "--";
-  const sec = Math.max(0, Math.floor(ms / 1000));
-  if (sec < 60) return `${sec}s`;
-  const min = Math.floor(sec / 60);
-  const remSec = sec % 60;
-  if (min < 60) return `${min}m ${remSec}s`;
-  const hr = Math.floor(min / 60);
-  return `${hr}h ${min % 60}m`;
 }
