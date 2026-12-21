@@ -34,9 +34,9 @@ async function fetchPortraitMetadata(
     return null;
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1500);
     const res = await fetch(
       `${BACKEND_URL}/api/portraits/${encodeURIComponent(clean)}?count_view=false`,
       {
@@ -45,7 +45,6 @@ async function fetchPortraitMetadata(
         signal: controller.signal,
       },
     );
-    clearTimeout(timer);
     if (!res.ok) return null;
     const data = (await res.json()) as Partial<PortraitRecord>;
     if (!data.recipientName) return null;
@@ -56,6 +55,8 @@ async function fetchPortraitMetadata(
     };
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -77,7 +78,7 @@ export async function generateMetadata({
     meta.occasion === "Custom" && meta.customReason
       ? meta.customReason
       : meta.occasion;
-  const title = `${meta.recipientName} — Living ASCII Portrait`;
+  const title = `For ${meta.recipientName} — Living ASCII Portrait`;
   const description = `${note} · Interactive Living ASCII Portrait for ${meta.recipientName}.`;
 
   return {
@@ -88,6 +89,12 @@ export async function generateMetadata({
       description,
       type: "website",
       images: [{ url: "/icon.svg", width: 512, height: 512, alt: title }],
+    },
+    twitter: {
+      card: "summary",
+      title,
+      description,
+      images: ["/icon.svg"],
     },
   };
 }
