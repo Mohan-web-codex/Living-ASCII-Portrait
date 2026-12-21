@@ -56,6 +56,7 @@ export function PortraitViewer({
 
   const canvasHandleRef = useRef<LivingAsciiHandle>(null);
   const controlsContainerRef = useRef<HTMLDivElement>(null);
+  const controlsDialogRef = useRef<HTMLDivElement>(null);
   const controlsTriggerRef = useRef<HTMLButtonElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -177,6 +178,7 @@ export function PortraitViewer({
       setTheme(nextTheme);
       const label =
         THEME_OPTIONS.find((opt) => opt.id === nextTheme)?.label ?? nextTheme;
+      announce(`Theme changed to ${label}`);
       pushToast({
         id: "viewer-theme-toast",
         variant: "info",
@@ -194,7 +196,7 @@ export function PortraitViewer({
         window.history.replaceState(null, "", url.toString());
       }
     },
-    [pushToast],
+    [announce, pushToast],
   );
 
   const handleRequestGyroPermission = async () => {
@@ -237,6 +239,7 @@ export function PortraitViewer({
       textarea.remove();
     }
     setCopied(true);
+    announce("Portrait link copied");
     pushToast({
       id: "viewer-copy-toast",
       variant: "success",
@@ -246,7 +249,7 @@ export function PortraitViewer({
     });
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
-  }, [pushToast, record, theme]);
+  }, [announce, pushToast, record, theme]);
 
   const handleReplay = useCallback(() => {
     setPaused(false);
@@ -294,19 +297,60 @@ export function PortraitViewer({
     }
   }, [pushToast, record]);
 
-  // Dismiss popover on Esc / outside click
+  // Move focus into Controls dialog on open, trap Tab inside, and dismiss on outside click
   useEffect(() => {
     if (!controlsOpen) return;
+
+    const dialog = controlsDialogRef.current;
+    const getFocusable = () =>
+      dialog
+        ? Array.from(
+            dialog.querySelectorAll<HTMLElement>(
+              'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            ),
+          )
+        : [];
+
+    const rafFocus = window.requestAnimationFrame(() => {
+      const items = getFocusable();
+      items[0]?.focus({ preventScroll: true });
+    });
+
+    const onDialogKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const items = getFocusable();
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || active === first || !dialog?.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !dialog?.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+
     const onDocDown = (e: PointerEvent) => {
       if (
         controlsContainerRef.current &&
         !controlsContainerRef.current.contains(e.target as Node)
       ) {
         setControlsOpen(false);
+        controlsTriggerRef.current?.focus({ preventScroll: true });
       }
     };
+
+    document.addEventListener("keydown", onDialogKeyDown);
     document.addEventListener("pointerdown", onDocDown);
-    return () => document.removeEventListener("pointerdown", onDocDown);
+    return () => {
+      window.cancelAnimationFrame(rafFocus);
+      document.removeEventListener("keydown", onDialogKeyDown);
+      document.removeEventListener("pointerdown", onDocDown);
+    };
   }, [controlsOpen]);
 
   // Desktop keyboard shortcuts: R Replay, Space Pause/Resume, W Wind, B Blink, C Copy, S Save PNG, Esc Close
@@ -538,8 +582,10 @@ export function PortraitViewer({
           {/* Compact Collapsed Controls Popover (bottom-anchored safe sheet on <480px mobile) */}
           {controlsOpen && (
             <div
+              ref={controlsDialogRef}
               id="portrait-studio-controls"
               role="dialog"
+              aria-modal="false"
               aria-label="Portrait appearance and export controls"
               className="fixed right-3 bottom-[max(1rem,env(safe-area-inset-bottom))] left-3 z-40 rounded-2xl border border-white/15 bg-black/85 p-4 text-xs text-neutral-200 shadow-2xl backdrop-blur-md sm:absolute sm:top-[calc(100%+0.5rem)] sm:right-0 sm:bottom-auto sm:left-auto sm:w-64 sm:p-3.5"
             >
