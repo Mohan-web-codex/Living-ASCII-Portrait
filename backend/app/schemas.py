@@ -46,6 +46,16 @@ RESERVED_SLUGS = {
 SLUG_ALPHABET = "0123456789abcdefghjkmnpqrstuvwxyz"
 
 
+def _sanitize_text(value: str) -> str:
+    """Strip control characters (newlines, NUL, DEL, etc.) and trim outer whitespace."""
+    cleaned = "".join(
+        " " if ch in ("\r", "\n", "\t") else ch
+        for ch in value
+        if unicodedata.category(ch) != "Cc" or ch in ("\r", "\n", "\t")
+    )
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def count_words(text: str) -> int:
     trimmed = text.strip()
     return len(trimmed.split()) if trimmed else 0
@@ -77,19 +87,19 @@ def validate_portrait_metadata(
     occasion: str,
     custom_reason: Optional[str],
 ) -> tuple[str, str, Optional[str]]:
-    clean_name = recipient_name.strip()
+    clean_name = _sanitize_text(recipient_name)
     if not clean_name:
         raise ValueError("Recipient name is required.")
     if len(clean_name) > MAX_NAME_LENGTH:
         raise ValueError(f"Recipient name must be {MAX_NAME_LENGTH} characters or fewer.")
 
-    clean_occasion = occasion.strip()
+    clean_occasion = _sanitize_text(occasion)
     if not clean_occasion:
         raise ValueError("Occasion is required.")
     if clean_occasion not in ALLOWED_OCCASIONS and len(clean_occasion) > 64:
         raise ValueError("Occasion must be 64 characters or fewer.")
 
-    clean_custom: Optional[str] = custom_reason.strip() if custom_reason else None
+    clean_custom: Optional[str] = _sanitize_text(custom_reason) if custom_reason else None
     if clean_occasion == "Custom":
         if not clean_custom:
             raise ValueError("Custom occasion note is required when Custom is selected.")
