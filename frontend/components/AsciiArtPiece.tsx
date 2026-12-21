@@ -522,11 +522,13 @@ export function AsciiArtPiece({
     const ro = new ResizeObserver(resize);
     ro.observe(container);
 
-    const startTime = performance.now();
+    let startTime = performance.now();
+    let hiddenAt = 0;
     const grid = new Array<CellPlot | null>(COLS * ROWS);
 
     const renderFrame = (now: number) => {
-      if (!active) return;
+      rafId = 0;
+      if (!active || document.hidden) return;
       const t = (now - startTime) * 0.001;
 
       grid.fill(null);
@@ -589,15 +591,35 @@ export function AsciiArtPiece({
       }
       ctx.globalAlpha = 1;
 
-      if (!reducedMotion) {
+      if (!reducedMotion && !document.hidden) {
         rafId = requestAnimationFrame(renderFrame);
       }
     };
 
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        hiddenAt = performance.now();
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        if (hiddenAt > 0) {
+          startTime += performance.now() - hiddenAt;
+          hiddenAt = 0;
+        }
+        if (active && !rafId) {
+          rafId = requestAnimationFrame(renderFrame);
+        }
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
     rafId = requestAnimationFrame(renderFrame);
 
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
     };
