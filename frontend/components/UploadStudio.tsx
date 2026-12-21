@@ -76,6 +76,13 @@ export function UploadStudio() {
   const previewUrlRef = useRef<string | null>(null);
   const lastIdleProbeAtRef = useRef<number>(0);
   const previewReqIdRef = useRef<number>(0);
+  const errorAlertRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (submitError) {
+      errorAlertRef.current?.focus({ preventScroll: true });
+    }
+  }, [submitError]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -477,7 +484,7 @@ export function UploadStudio() {
                         }
                         aria-pressed={previewMode === "cutout"}
                         aria-label="Toggle live cutout preview"
-                        className="inline-flex min-h-[26px] cursor-pointer items-center rounded border border-white/20 bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-neutral-100 transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                        className="inline-flex min-h-[36px] cursor-pointer items-center rounded border border-white/20 bg-white/10 px-2 py-0.5 text-[10px] font-medium text-neutral-100 transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:min-h-[26px] sm:px-1.5"
                       >
                         {previewMode === "cutout" ? "Cutout" : "Original"}
                       </button>
@@ -533,6 +540,8 @@ export function UploadStudio() {
               maxLength={MAX_NAME_LENGTH}
               autoComplete="name"
               required
+              aria-invalid={Boolean(submitError)}
+              aria-describedby={submitError ? "studio-submit-error" : undefined}
               className="h-11 w-full rounded-lg border border-white/15 bg-black/70 px-3 text-base text-white placeholder:text-neutral-400 transition-colors focus:border-[#a5d8ff]/60 focus:bg-black/90 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/25 sm:h-10 sm:text-sm"
             />
           </div>
@@ -603,7 +612,12 @@ export function UploadStudio() {
                   value={customReason}
                   onChange={handleCustomReasonChange}
                   placeholder="Write your custom occasion or note (max 20 words)..."
-                  aria-describedby="custom-reason-counter"
+                  aria-invalid={Boolean(submitError)}
+                  aria-describedby={
+                    submitError
+                      ? "custom-reason-counter studio-submit-error"
+                      : "custom-reason-counter"
+                  }
                   className="w-full resize-none rounded-lg border border-white/15 bg-black/70 px-3 py-2 text-base leading-snug text-white placeholder:text-neutral-400 transition-colors focus:border-[#a5d8ff]/60 focus:bg-black/90 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/25 sm:text-sm"
                 />
                 <div className="mt-1 flex items-center justify-between gap-2 px-0.5">
@@ -633,8 +647,11 @@ export function UploadStudio() {
         {/* Inline API / Conversion Error Alert */}
         {submitError && (
           <div
+            ref={errorAlertRef}
+            id="studio-submit-error"
+            tabIndex={-1}
             role="alert"
-            className="flex items-center justify-between gap-2.5 rounded-xl border border-rose-400/40 bg-rose-500/15 px-3 py-2 text-xs text-rose-100"
+            className="flex items-center justify-between gap-2.5 rounded-xl border border-rose-400/40 bg-rose-500/15 px-3 py-2 text-xs text-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
           >
             <div className="flex min-w-0 items-start gap-2">
               <AlertCircle
@@ -647,7 +664,7 @@ export function UploadStudio() {
               <button
                 type="button"
                 onClick={() => void triggerSubmit()}
-                className="min-h-[34px] shrink-0 cursor-pointer rounded-md border border-rose-300/45 bg-rose-500/25 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-rose-500/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
+                className="min-h-[44px] shrink-0 cursor-pointer rounded-md border border-rose-300/45 bg-rose-500/25 px-3 py-1 text-[11px] font-medium text-white transition-colors hover:bg-rose-500/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 sm:min-h-[34px] sm:px-2.5"
               >
                 Try Again
               </button>
