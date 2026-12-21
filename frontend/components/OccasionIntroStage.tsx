@@ -57,6 +57,7 @@ export function OccasionIntroStage({
 
   const exitDispatchedRef = useRef(false);
   const dockTimersRef = useRef<number[]>([]);
+  const ctaWrapperRef = useRef<HTMLDivElement | null>(null);
   const phaseRef = useRef<StagePhase>(phase);
   useEffect(() => {
     phaseRef.current = phase;
@@ -115,7 +116,7 @@ export function OccasionIntroStage({
   }, [isMobile]);
 
   const focusRevealButton = useCallback(() => {
-    const btn = document.querySelector<HTMLButtonElement>(
+    const btn = ctaWrapperRef.current?.querySelector<HTMLButtonElement>(
       '[data-testid="reveal-portrait-btn"]',
     );
     btn?.focus({ preventScroll: true });
@@ -146,7 +147,8 @@ export function OccasionIntroStage({
     }, 100);
     const tCta = window.setTimeout(() => {
       setCtaVisible(true);
-      window.setTimeout(focusRevealButton, 70);
+      const tFocus = window.setTimeout(focusRevealButton, 70);
+      dockTimersRef.current.push(tFocus);
     }, 380);
     dockTimersRef.current.push(tArt, tCta);
   }, [clearScheduledTimers, focusRevealButton, reducedMotion]);
@@ -330,7 +332,7 @@ export function OccasionIntroStage({
       {/* Subtle top hairline border beneath docked ASCII header */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none fixed inset-x-0 top-[84px] z-20 h-px bg-gradient-to-r from-transparent via-white/12 to-transparent transition-opacity duration-700 sm:top-[96px] ${
+        className={`pointer-events-none fixed inset-x-0 top-[calc(84px+env(safe-area-inset-top))] z-20 h-px bg-gradient-to-r from-transparent via-white/12 to-transparent transition-opacity duration-700 sm:top-[calc(96px+env(safe-area-inset-top))] ${
           isDocked ? "opacity-100" : "opacity-0"
         }`}
       />
@@ -354,7 +356,7 @@ export function OccasionIntroStage({
       </div>
 
       {/* Phase B/C/D Clean Stacked Stage: Top Dock -> Unobstructed Art -> Dedication -> Reveal Portrait CTA */}
-      <div className="relative z-20 flex h-dvh w-full flex-col items-center justify-center gap-3 px-3 pt-[86px] pb-[max(1.1rem,env(safe-area-inset-bottom))] sm:gap-4 sm:px-6 sm:pt-[98px]">
+      <div className="relative z-20 flex h-dvh w-full flex-col items-center justify-center gap-3 pt-[calc(86px+env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(1.1rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] sm:gap-4 sm:pt-[calc(98px+env(safe-area-inset-top))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))]">
         {/* Unobstructed Animated Occasion Art wrapped in FadeContent */}
         <div
           className={`relative flex items-center justify-center transition-all duration-500 ease-out ${
@@ -411,6 +413,7 @@ export function OccasionIntroStage({
 
         {/* StarBorder + ShinyText "Reveal Portrait ->" CTA placed strictly BELOW the cake/art */}
         <div
+          ref={ctaWrapperRef}
           style={{
             transition: reducedMotion
               ? "opacity 160ms ease-out"
