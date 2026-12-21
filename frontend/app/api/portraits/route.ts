@@ -14,6 +14,7 @@ const WAKING_HEADERS = {
   "Retry-After": "5",
 };
 const TRANSIENT_STATUSES = new Set([502, 503, 504]);
+const UPSTREAM_TIMEOUT_MS = 56_000;
 const RETRY_DELAY_MS = 2500;
 const FRIENDLY_BUSY_MSG =
   "The ASCII engine is waking up or momentarily busy. Please try again in a moment.";
@@ -38,7 +39,7 @@ function isHtmlLike(contentType: string, body: string): boolean {
 
 export async function POST(request: Request) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 75_000);
+  const timeout = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
 
   try {
     const incoming = await request.formData();
@@ -71,7 +72,9 @@ export async function POST(request: Request) {
         });
         lastResponse = upstream;
         if (TRANSIENT_STATUSES.has(upstream.status) && attempt === 0) {
+          if (controller.signal.aborted) break;
           await sleep(RETRY_DELAY_MS);
+          if (controller.signal.aborted) break;
           continue;
         }
         break;
