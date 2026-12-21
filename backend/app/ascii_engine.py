@@ -1325,19 +1325,31 @@ def _preprocess_foreground_clahe(
     if 8.0 < face_p50 < 118.0:
         # Adaptive filmic shadow-lift for rich/dark complexions & low-key lighting:
         # lifts dark skin into ~ = + * ! ? # % @ while anchoring true dark creases & pupils near 0
+        # and keeping bright shirts/clothing out of solid 8/&/$ blowout.
         dark_s = _clamp((118.0 - face_p50) / 86.0, 0.0, 1.0)
         fg_p98 = float(np.percentile(lum_detail[fg_sample], 98.5)) if np.any(fg_sample) else 255.0
         dark_floor = min(face_p10 * 0.42, 16.0)
-        hi_ceil = _clamp(max(fg_p98 * 1.04, 140.0), 140.0, 240.0)
+        if fg_p98 > 165.0:
+            hi_ceil = _clamp(max(fg_p98 * 1.16, 232.0), 232.0, 255.0)
+        else:
+            hi_ceil = _clamp(max(fg_p98 * 1.04, 140.0), 140.0, 240.0)
         span = max(40.0, hi_ceil - dark_floor)
         u = np.clip((lum_detail - dark_floor) / span, 0.0, 1.0)
         k_lift = 0.22 + (1.0 - dark_s) * 0.36
         gamma_dark = _clamp(0.92 - dark_s * 0.18, 0.74, 0.92)
         u_reinhard = (u * (1.0 + k_lift)) / (u + k_lift)
         u_gamma = np.power(u, gamma_dark)
-        t_g = 0.56 * u_reinhard + 0.44 * u_gamma
-        u_knee = np.clip((t_g - 0.84) / 0.16, 0.0, 1.0)
-        t_out = np.where(t_g > 0.84, 0.84 + 0.16 * np.power(u_knee, 1.48), t_g)
+        t_lift = 0.56 * u_reinhard + 0.44 * u_gamma
+        # Fade back toward linear tone above face midtones so white/light clothing keeps texture
+        hi_blend = np.clip((u - 0.55) / 0.30, 0.0, 1.0)
+        t_g = t_lift * (1.0 - 0.65 * hi_blend) + u * (0.65 * hi_blend)
+        # Apply stronger highlight shoulder whenever bright non-skin pixels are present
+        if fg_p98 > 165.0:
+            u_knee = np.clip((t_g - 0.72) / 0.28, 0.0, 1.0)
+            t_out = np.where(t_g > 0.72, 0.72 + 0.28 * np.power(u_knee, 1.85), t_g)
+        else:
+            u_knee = np.clip((t_g - 0.84) / 0.16, 0.0, 1.0)
+            t_out = np.where(t_g > 0.84, 0.84 + 0.16 * np.power(u_knee, 1.48), t_g)
     else:
         if np.any(fg_sample):
             active_vals = lum_detail[fg_sample]
