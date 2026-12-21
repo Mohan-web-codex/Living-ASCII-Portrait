@@ -100,7 +100,6 @@ export const FileUpload = ({
         role="button"
         tabIndex={0}
         aria-label="Upload portrait image"
-        aria-invalid={Boolean(error)}
         aria-describedby={error ? "file-upload-error" : undefined}
         onClick={handleClick}
         onKeyDown={handleKeyDown}
@@ -112,6 +111,8 @@ export const FileUpload = ({
           id="file-upload-handle"
           type="file"
           accept="image/*"
+          aria-invalid={Boolean(error)}
+          aria-describedby={error ? "file-upload-error" : undefined}
           onChange={(e) => {
             handleFileChange(Array.from(e.target.files || []));
             e.target.value = "";
