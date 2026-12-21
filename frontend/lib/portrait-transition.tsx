@@ -169,6 +169,10 @@ function PortraitTransitionInner({
       clearTimeout(waitingTimeoutRef.current);
       waitingTimeoutRef.current = null;
     }
+    if (navSafetyTimerRef.current) {
+      clearTimeout(navSafetyTimerRef.current);
+      navSafetyTimerRef.current = null;
+    }
     setState((prev) =>
       prev.stage !== "idle" && prev.stage !== "revealing"
         ? { ...prev, stage: "revealing", progress: 100, wakingServer: false }
@@ -262,6 +266,14 @@ function PortraitTransitionInner({
   );
 
   const handleWipeComplete = useCallback(() => {
+    if (waitingTimeoutRef.current) {
+      clearTimeout(waitingTimeoutRef.current);
+      waitingTimeoutRef.current = null;
+    }
+    if (navSafetyTimerRef.current) {
+      clearTimeout(navSafetyTimerRef.current);
+      navSafetyTimerRef.current = null;
+    }
     releaseEntrance();
     targetSlugRef.current = null;
     readySignaledRef.current = false;
@@ -421,11 +433,6 @@ function PortraitTransitionInner({
           });
 
           while (Date.now() < wakeDeadlineMs && !controller.signal.aborted) {
-            const slept = await abortableSleep(
-              HEALTH_POLL_INTERVAL_MS,
-              controller.signal,
-            );
-            if (!slept || controller.signal.aborted) return false;
             if (typeof navigator !== "undefined" && !navigator.onLine) {
               return false;
             }
@@ -433,6 +440,11 @@ function PortraitTransitionInner({
             if (health.reachable && health.dbReady) {
               return true;
             }
+            const slept = await abortableSleep(
+              HEALTH_POLL_INTERVAL_MS,
+              controller.signal,
+            );
+            if (!slept || controller.signal.aborted) return false;
           }
           return false;
         };
