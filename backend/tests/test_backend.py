@@ -1017,3 +1017,77 @@ def test_accented_emoji_symbol_and_control_char_metadata(client: TestClient) -> 
         data={"recipientName": "\x00\x1f\n\t", "occasion": "Gift"},
     )
     assert r_only_ctrl.status_code == 422
+
+
+def test_low_key_dark_skin_cutout_and_outer_margin_isolation(client: TestClient) -> None:
+    """A very low-key dark-skin RGBA cutout must lift midtones without leaking outer side/top margins."""
+    w, h = 480, 520
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([w * 0.26, h * 0.12, w * 0.74, h * 0.62], fill=(20, 16, 14, 255))
+    draw.ellipse([w * 0.32, h * 0.18, w * 0.68, h * 0.56], fill=(66, 44, 34, 255))
+    draw.ellipse([w * 0.41, h * 0.22, w * 0.59, h * 0.28], fill=(98, 68, 52, 255))
+    draw.ellipse([w * 0.36, h * 0.32, w * 0.45, h * 0.36], fill=(220, 216, 210, 255))
+    draw.ellipse([w * 0.39, h * 0.325, w * 0.425, h * 0.355], fill=(20, 14, 12, 255))
+    draw.ellipse([w * 0.55, h * 0.32, w * 0.64, h * 0.36], fill=(220, 216, 210, 255))
+    draw.ellipse([w * 0.575, h * 0.325, w * 0.61, h * 0.355], fill=(20, 14, 12, 255))
+    draw.line([(w * 0.43, h * 0.49), (w * 0.57, h * 0.49)], fill=(18, 12, 10, 255), width=4)
+    draw.polygon(
+        [(w * 0.22, h * 0.96), (w * 0.32, h * 0.61), (w * 0.68, h * 0.61), (w * 0.78, h * 0.96)],
+        fill=(188, 190, 196, 255),
+    )
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("low_key_cutout.png", buf.getvalue(), "image/png")},
+        data={"recipientName": "Kavi", "occasion": "Birthday"},
+    )
+    assert res.status_code == 201, res.text
+    pdata = res.json()["portraitData"]
+    assert pdata["visionEngine"] == "fast-cutout"
+    cols, rows = pdata["cols"], pdata["rows"]
+    cells = pdata["cells"]
+    leaked = [
+        c for c in cells
+        if c[0] < int(cols * 0.08) or c[0] > int(cols * 0.92) or c[1] < int(rows * 0.04)
+    ]
+    assert len(leaked) == 0, f"Low-key cutout leaked outer margin cells: {len(leaked)}"
+    indices = [c[2] for c in cells]
+    top3_frac = sum(1 for i in indices if i >= len(RAMP) - 3) / max(1, len(indices))
+    assert top3_frac <= 0.16, f"Low-key cutout blew out highlights: {top3_frac:.3f}"
+
+
+def test_gzip_compression_ratio_and_repeated_count_view_false(client: TestClient) -> None:
+    """GZip must compress portrait JSON substantially (<50% raw) and repeated count_view=false stays at 0."""
+    img_bytes = _make_portrait_bytes("PNG", size=(420, 480))
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("gz_ratio.png", img_bytes, "image/png")},
+        data={"recipientName": "Dev", "occasion": "Thank You"},
+    )
+    assert res.status_code == 201, res.text
+    slug = res.json()["slug"]
+
+    last_gz = None
+    for _ in range(3):
+        gz = client.get(
+            f"/api/portraits/{slug}?count_view=false",
+            headers={"Accept-Encoding": "gzip"},
+        )
+        assert gz.status_code == 200
+        assert gz.headers.get("content-encoding") == "gzip"
+        assert gz.json()["viewCount"] == 0
+        last_gz = gz
+
+    assert last_gz is not None
+    raw_len = len(last_gz.content)
+    wire_len = int(last_gz.headers.get("content-length", "0"))
+    assert raw_len > 1024
+    assert 100 < wire_len < raw_len * 0.50, f"Expected gzip <50% of raw ({raw_len}B), got {wire_len}B"
+
+    # A normal view lookup increments count exactly once to 1
+    viewed = client.get(f"/api/portraits/{slug}")
+    assert viewed.status_code == 200
+    assert viewed.json()["viewCount"] == 1
