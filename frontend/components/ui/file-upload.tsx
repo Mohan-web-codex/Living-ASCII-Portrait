@@ -100,10 +100,12 @@ export const FileUpload = ({
         role="button"
         tabIndex={0}
         aria-label="Upload portrait image"
+        aria-invalid={Boolean(error)}
+        aria-describedby={error ? "file-upload-error" : undefined}
         onClick={handleClick}
         onKeyDown={handleKeyDown}
         whileHover="animate"
-        className="group/file relative block w-full cursor-pointer overflow-hidden rounded-lg p-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 dark:focus-visible:ring-neutral-600"
+        className="group/file relative block w-full cursor-pointer overflow-hidden rounded-lg p-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 dark:focus-visible:ring-white/70"
       >
         <input
           ref={fileInputRef}
@@ -128,6 +130,7 @@ export const FileUpload = ({
           </p>
           {error && (
             <p
+              id="file-upload-error"
               role="alert"
               className="relative z-20 mt-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-center text-xs text-amber-700 dark:text-amber-300"
             >
