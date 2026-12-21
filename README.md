@@ -106,8 +106,8 @@ Open `http://localhost:3000`.
 ## Security, Privacy & Resilience
 
 - **Temporary Photo Lifecycle:** Uploaded photos are decoded in memory, converted into compact ASCII cell data (`portraitData`), and immediately wiped (`raw_bytes = b""` + `gc.collect()`). Raw photos are never written to disk or object storage — only the generated ASCII JSON and short shareable link (`/{name}-{3-4char}`) persist in Neon Postgres.
-- **Upload Guardrails & Rate Limiting:** `POST /api/portraits` enforces a `12 MB` upload limit (`413`), `25 MP` Pillow decompression-bomb protection (`400`), header byte verification, and a sliding-window per-IP rate limiter (`12/min`, `60/hr`, returning `429`).
-- **Resilient Proxy & Cold-Start Recovery:** Next.js `/api/health` (`5.5s` timeout) and `/api/portraits` (`maxDuration = 60`, `75s` timeout, 1 retry on `502/503/504`) sanitize HTML gateway errors into JSON and attach `X-Cold-Start: 1` / `Retry-After` headers (`code: "BACKEND_WAKING"`). During a cold start, the `<LetterGlitch />` loader stays up seamlessly, silently polls `/api/health` every `3s` (up to `75s`), and automatically re-submits the buffered `FormData` with zero popup interruption. Missing or broken routes show dark glassmorphic `not-found.tsx` / `error.tsx` boundaries with recovery actions.
+- **Upload Guardrails & Rate Limiting:** `POST /api/portraits` enforces a bounded `12 MB` stream read (`MAX_UPLOAD_BYTES + 1`, returning `413` and closing `UploadFile` in `finally`), `25 MP` Pillow decompression-bomb protection (`400`), header byte verification, control-character metadata sanitization, and a sliding-window per-IP rate limiter (`12/min`, `60/hr`, returning `429`).
+- **Live `/api/health` Telemetry & Silent Recovery:** Backend `GET /api/health` returns instant (`<50ms`, non-blocking) live boot state (`status`, `phase: "starting_db" | "loading_models" | "ready"`, `dbReady`, `dbError`, `modelsReady`, `uptimeMs`, `storage`, `vision`, `engineVersion`). Next.js `/api/health` (`5.5s` timeout), `/api/portraits` (`maxDuration = 60`, `56s` timeout, 1 retry on `502/503/504`), and `/api/portraits/[slug]` (`8s` timeout) enforce `AbortController` cleanup and `Cache-Control: no-store, max-age=0`. During a cold start, the `<LetterGlitch />` loader stays up seamlessly, silently polls `/api/health` every `3s` (up to `75s`), and automatically re-submits the buffered `FormData` with zero popup interruption. Missing or broken routes show dark glassmorphic `not-found.tsx` / `error.tsx` boundaries with recovery actions.
   - **Mobile-First UX & WCAG 2.1 AA Accessibility:** `100dvh` safe-area layout, `>= 44×44px` mobile touch targets, `16px` no-zoom mobile inputs, bottom-anchored mobile controls sheet, semantic `<header>`/`<main>` landmarks, `role="img"` personalized canvas label, `aria-live="polite"` status announcements, `Esc` focus restoration, high-contrast `:focus-visible` outlines, and full `prefers-reduced-motion: reduce` support.
   - **Security Headers & SEO:** Security headers (`X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`) are enabled across FastAPI and Next.js (`next.config.ts`), paired with `robots.ts` and `sitemap.ts`.
 
@@ -142,5 +142,5 @@ Templates are provided in `backend/.env.example` and `frontend/.env.example` (al
 .\backend\.venv\Scripts\python.exe -m pytest backend\tests\test_backend.py -v
 
 # Frontend checks
-cd frontend && npm run typecheck && npm run lint && npm run build
+cd frontend && npm test && npm run typecheck && npm run lint && npm run build
 ```
