@@ -675,8 +675,9 @@ export const LivingAsciiCanvas = forwardRef<
     pendingSwapIdx.fill(-1);
     const dipTimer = new Float32Array(N);
 
-    // Offscreen Glyph Sprite Atlas state
+    // Offscreen Glyph Sprite Atlas state (pre-baked once per theme/resize at max zoom resolution)
     let atlasFontSize = 0;
+    let atlasScale = 1;
     let atlasDpr = 0;
     let atlasTheme: PaletteTheme | null = null;
     let atlasSlotW = 0;
@@ -684,10 +685,13 @@ export const LivingAsciiCanvas = forwardRef<
     let atlasSlotPxW = 0;
     let atlasSlotPxH = 0;
     let atlasReady = false;
-    let lastAtlasRebuildAt = 0;
+
+    const vignetteCanvas = document.createElement("canvas");
+    const vignetteCtx = vignetteCanvas.getContext("2d", { alpha: true });
 
     const rebuildAtlas = (
       fontSize: number,
+      targetScale: number,
       curDpr: number,
       curTheme: PaletteTheme,
     ) => {
@@ -716,6 +720,7 @@ export const LivingAsciiCanvas = forwardRef<
       }
 
       atlasFontSize = fontSize;
+      atlasScale = Math.max(0.1, targetScale);
       atlasDpr = curDpr;
       atlasTheme = curTheme;
       atlasSlotW = slotW;
@@ -737,9 +742,11 @@ export const LivingAsciiCanvas = forwardRef<
       offsetX: 0,
       offsetY: 0,
       baseScale: 1,
+      zoomTargetScale: 1,
       baseOffsetX: 0,
       baseOffsetY: 0,
       zoomProgress: 0,
+      zoomVel: 0,
 
       resize() {
         vw = window.innerWidth;
@@ -756,7 +763,27 @@ export const LivingAsciiCanvas = forwardRef<
         glowCanvas2.width = Math.max(1, Math.round(vw * 0.11));
         glowCanvas2.height = Math.max(1, Math.round(vh * 0.11));
 
+        vignetteCanvas.width = Math.max(1, vw);
+        vignetteCanvas.height = Math.max(1, vh);
+        if (vignetteCtx) {
+          vignetteCtx.clearRect(0, 0, vw, vh);
+          const rad = Math.max(vw, vh) * 0.72;
+          const vig = vignetteCtx.createRadialGradient(
+            vw * 0.5,
+            vh * 0.5,
+            rad * 0.62,
+            vw * 0.5,
+            vh * 0.5,
+            rad,
+          );
+          vig.addColorStop(0, "rgba(0,0,0,0)");
+          vig.addColorStop(1, "rgba(0,0,0,0.42)");
+          vignetteCtx.fillStyle = vig;
+          vignetteCtx.fillRect(0, 0, vw, vh);
+        }
+
         const aspect = vw / Math.max(1, vh);
+        const isMobile = aspect < 1.0;
         if (aspect >= 1.28) {
           // Desktop: fit active cell bbox inside 82% x 82% for balanced ~9% black frame margin
           this.baseScale = Math.min((vw * 0.82) / subW, (vh * 0.82) / subH);
@@ -764,6 +791,29 @@ export const LivingAsciiCanvas = forwardRef<
           // Mobile / portrait: fit inside 78% width x 78% height so zoom keeps clear side margins
           this.baseScale = Math.min((vw * 0.78) / subW, (vh * 0.78) / subH);
         }
+
+        const desiredCloseHeight = 445;
+        const desiredCloseWidth = isMobile
+          ? Math.max(360, faceBoxW * 2.25)
+          : 620;
+        const closeScale = Math.min(
+          vh / desiredCloseHeight,
+          vw / desiredCloseWidth,
+        );
+        const minZoomMult = isMobile ? 1.18 : 1.24;
+        const maxZoomMult = isMobile ? 1.35 : 1.48;
+        let zTarget = Math.max(
+          this.baseScale * minZoomMult,
+          Math.min(this.baseScale * maxZoomMult, closeScale),
+        );
+        if (isMobile) {
+          const maxFitMobile = Math.min((vw * 0.88) / subW, (vh * 0.84) / subH);
+          zTarget = Math.max(
+            this.baseScale * 1.08,
+            Math.min(zTarget, maxFitMobile),
+          );
+        }
+        this.zoomTargetScale = zTarget;
         this.baseOffsetX = vw * 0.5 - subCx * this.baseScale;
         this.baseOffsetY = vh * 0.5 - subCy * this.baseScale;
         atlasReady = false;
@@ -853,21 +903,29 @@ export const LivingAsciiCanvas = forwardRef<
     };
 
     // =========================================================================
-    // 2. FALLING AMBIENT DIGITAL DUST (135 particles, Phase 1 Materialization)
+    // 2. FALLING AMBIENT DIGITAL DUST (135 particles, flat TypedArrays)
     // =========================================================================
     const dustXMin = Math.max(0, subLeft - 45);
     const dustSpan = Math.max(240, Math.min(SRC_W, subRight + 45) - dustXMin);
     const INTRO_PARTICLES = 135;
-    const introP = Array.from({ length: INTRO_PARTICLES }, (_, k) => ({
-      x: dustXMin + hash01(k * 9.1) * dustSpan,
-      y: -hash01(k * 5.7) * 380,
-      speed: 90 + hash01(k * 3.3) * 155,
-      swayAmp: 3 + hash01(k * 7.9) * 8,
-      swayFreq: 1.2 + hash01(k * 2.1) * 1.8,
-      phase: hash01(k * 13.7) * Math.PI * 2,
-      glyphIdx: 1 + Math.floor(hash01(k * 17.3) * 5),
-      lum: 75 + Math.floor(hash01(k * 19.1) * 115),
-    }));
+    const introX = new Float32Array(INTRO_PARTICLES);
+    const introY = new Float32Array(INTRO_PARTICLES);
+    const introSpeed = new Float32Array(INTRO_PARTICLES);
+    const introSwayAmp = new Float32Array(INTRO_PARTICLES);
+    const introSwayFreq = new Float32Array(INTRO_PARTICLES);
+    const introPhase = new Float32Array(INTRO_PARTICLES);
+    const introGlyphIdx = new Uint8Array(INTRO_PARTICLES);
+    const introLum = new Uint8Array(INTRO_PARTICLES);
+    for (let k = 0; k < INTRO_PARTICLES; k++) {
+      introX[k] = dustXMin + hash01(k * 9.1) * dustSpan;
+      introY[k] = -hash01(k * 5.7) * 380;
+      introSpeed[k] = 90 + hash01(k * 3.3) * 155;
+      introSwayAmp[k] = 3 + hash01(k * 7.9) * 8;
+      introSwayFreq[k] = 1.2 + hash01(k * 2.1) * 1.8;
+      introPhase[k] = hash01(k * 13.7) * Math.PI * 2;
+      introGlyphIdx[k] = 1 + Math.floor(hash01(k * 17.3) * 5);
+      introLum[k] = 75 + Math.floor(hash01(k * 19.1) * 115);
+    }
 
     // =========================================================================
     // 3. LAYER 1: CONTINUOUS FLOWING HAIR + AUTONOMOUS GUSTS + STRAY PARTICLES
@@ -940,6 +998,12 @@ export const LivingAsciiCanvas = forwardRef<
     }
     const ripples: Ripple[] = [];
     const MAX_RIPPLES = 8;
+    const rMinX = new Float32Array(MAX_RIPPLES);
+    const rMaxX = new Float32Array(MAX_RIPPLES);
+    const rMinY = new Float32Array(MAX_RIPPLES);
+    const rMaxY = new Float32Array(MAX_RIPPLES);
+    const rInnerSq = new Float32Array(MAX_RIPPLES);
+    const rOuterSq = new Float32Array(MAX_RIPPLES);
 
     const cursor = {
       active: false,
@@ -1700,13 +1764,7 @@ export const LivingAsciiCanvas = forwardRef<
       const holdBreeze = cursor.pressing && cursor.pressDur > 0.14;
       const swirlMult = holdBreeze ? 0.36 : 0.22;
 
-      const rCount = ripples.length;
-      const rMinX = new Float32Array(rCount);
-      const rMaxX = new Float32Array(rCount);
-      const rMinY = new Float32Array(rCount);
-      const rMaxY = new Float32Array(rCount);
-      const rInnerSq = new Float32Array(rCount);
-      const rOuterSq = new Float32Array(rCount);
+      const rCount = Math.min(MAX_RIPPLES, ripples.length);
       for (let r = 0; r < rCount; r++) {
         const rp = ripples[r];
         const outerR = rp.radius + 32;
@@ -2164,16 +2222,15 @@ export const LivingAsciiCanvas = forwardRef<
           SRC_H,
         );
         for (let k = 0; k < INTRO_PARTICLES; k++) {
-          const p = introP[k];
-          const py = ((p.y + elapsed * p.speed) % (SRC_H + 140)) - 70;
+          const py = ((introY[k] + elapsed * introSpeed[k]) % (SRC_H + 140)) - 70;
           const distAhead = py - frontierY;
           if (distAhead > 110 || py < -30) continue;
           const localFade = dustFade * (1 - smoothstep(15, 110, distAhead));
-          const lum = p.lum * localFade;
+          const lum = introLum[k] * localFade;
           if (lum < 22) continue;
 
           const px =
-            p.x + Math.sin(elapsed * p.swayFreq + p.phase) * p.swayAmp;
+            introX[k] + Math.sin(elapsed * introSwayFreq[k] + introPhase[k]) * introSwayAmp[k];
           const sx = offX + px * scale;
           const sy = offY + py * scale;
           if (sx < -20 || sx > vw + 20 || sy < -20 || sy > vh + 20) continue;
@@ -2184,7 +2241,7 @@ export const LivingAsciiCanvas = forwardRef<
             BUCKETS - 1,
           );
           const pos = bucketCnt[bIdx]++;
-          bucketChar[bIdx][pos] = p.glyphIdx;
+          bucketChar[bIdx][pos] = introGlyphIdx[k];
           bucketX[bIdx][pos] = sx;
           bucketY[bIdx][pos] = sy;
         }
@@ -2248,26 +2305,26 @@ export const LivingAsciiCanvas = forwardRef<
         Math.min(CELL_H * scale * 1.03, CELL_W * scale * 1.6),
       );
 
-      const scaleDrift =
-        atlasFontSize > 0
-          ? Math.abs(fontSize - atlasFontSize) / atlasFontSize
-          : 1;
-      if (
-        !atlasReady ||
-        atlasTheme !== activeTheme ||
-        atlasDpr !== dpr ||
-        (scaleDrift > 0.12 && now - lastAtlasRebuildAt > 70)
-      ) {
-        rebuildAtlas(fontSize, dpr, activeTheme);
-        lastAtlasRebuildAt = now;
+      // Bake atlas once per theme/resize at the target zoomed resolution (never rebuild during zoom!)
+      if (!atlasReady || atlasTheme !== activeTheme || atlasDpr !== dpr) {
+        const bakeScale = Math.max(camera.baseScale, camera.zoomTargetScale);
+        const bakeFontSize = clamp(
+          Math.min(CELL_H * bakeScale * 1.03, CELL_W * bakeScale * 1.6),
+          4.6,
+          48,
+        );
+        rebuildAtlas(bakeFontSize, bakeScale, dpr, activeTheme);
       }
 
-      const canUseAtlas = atlasReady && scaleDrift <= 0.15;
+      const canUseAtlas = atlasReady && atlasFontSize > 0;
       usedAtlasLastFrame = canUseAtlas;
 
       if (canUseAtlas) {
-        const halfW = atlasSlotW * 0.5;
-        const halfH = atlasSlotH * 0.5;
+        const zoomRatio = scale / atlasScale;
+        const drawW = atlasSlotW * zoomRatio;
+        const drawH = atlasSlotH * zoomRatio;
+        const halfW = drawW * 0.5;
+        const halfH = drawH * 0.5;
         const settledSnap =
           reduced ||
           (elapsed >= ZOOM_END &&
@@ -2299,8 +2356,8 @@ export const LivingAsciiCanvas = forwardRef<
               atlasSlotPxH,
               dx,
               dy,
-              atlasSlotW,
-              atlasSlotH,
+              drawW,
+              drawH,
             );
           }
         }
@@ -2368,20 +2425,10 @@ export const LivingAsciiCanvas = forwardRef<
         ctx.restore();
       }
 
-      // Subtle gallery vignette border (outer 12% gently anchors into #000000 frame)
-      const rad = Math.max(vw, vh) * 0.72;
-      const vig = ctx.createRadialGradient(
-        vw * 0.5,
-        vh * 0.5,
-        rad * 0.62,
-        vw * 0.5,
-        vh * 0.5,
-        rad,
-      );
-      vig.addColorStop(0, "rgba(0,0,0,0)");
-      vig.addColorStop(1, "rgba(0,0,0,0.42)");
-      ctx.fillStyle = vig;
-      ctx.fillRect(0, 0, vw, vh);
+      // Subtle gallery vignette border (cached offscreen canvas)
+      if (vignetteCtx) {
+        ctx.drawImage(vignetteCanvas, 0, 0, vw, vh);
+      }
 
       renderedFrames++;
       if (!readySignaled && renderedFrames >= 2 && fontsReady) {
