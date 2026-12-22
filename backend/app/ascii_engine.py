@@ -368,11 +368,16 @@ def _decode_rgb(image_bytes: bytes) -> Tuple[np.ndarray, int, int, Optional[np.n
         with Image.open(io.BytesIO(image_bytes)) as probe:
             probe.verify()
 
-        with Image.open(io.BytesIO(image_bytes)) as opened:
+        with pil_img.open(io.BytesIO(image_bytes)) as opened:
+            if opened.format == "JPEG" and max(opened.size) > 1536:
+                try:
+                    opened.draft("RGB", (1536, 1536))
+                except Exception:
+                    pass
             opened.load()
             if getattr(opened, "is_animated", False):
                 opened.seek(0)
-            img = ImageOps.exif_transpose(opened)
+            img = pil_ops.exif_transpose(opened)
 
             # Scale 16-bit integer images safely down into 8-bit space before RGB conversion
             if img.mode in ("I;16", "I;16L", "I;16B", "I"):
