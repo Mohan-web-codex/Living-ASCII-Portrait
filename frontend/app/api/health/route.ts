@@ -116,6 +116,16 @@ export async function GET() {
       Number.isFinite(parsed.engineVersion)
         ? parsed.engineVersion
         : 4;
+    const bootMs =
+      typeof parsed.bootMs === "number" && Number.isFinite(parsed.bootMs)
+        ? Math.max(0, Math.round(parsed.bootMs))
+        : undefined;
+    const rssMb =
+      typeof parsed.rssMb === "number" && Number.isFinite(parsed.rssMb)
+        ? Math.max(0, Math.round(parsed.rssMb * 10) / 10)
+        : undefined;
+    const visionMode =
+      typeof parsed.visionMode === "string" ? parsed.visionMode : undefined;
 
     return NextResponse.json(
       {
@@ -127,6 +137,9 @@ export async function GET() {
         dbError,
         modelsReady,
         uptimeMs,
+        ...(bootMs !== undefined ? { bootMs } : {}),
+        ...(rssMb !== undefined ? { rssMb } : {}),
+        ...(visionMode ? { visionMode } : {}),
         engineVersion,
         storage: typeof parsed.storage === "string" ? parsed.storage : undefined,
         latencyMs,
@@ -145,6 +158,26 @@ export async function GET() {
       timedOut ? "timeout" : "network_error",
       latencyMs
     );
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function HEAD() {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+  try {
+    const upstream = await fetch(`${BACKEND_URL}/api/health`, {
+      method: "HEAD",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    return new NextResponse(null, {
+      status: upstream.ok ? 200 : 503,
+      headers: NO_STORE_HEADERS,
+    });
+  } catch {
+    return new NextResponse(null, { status: 503, headers: NO_STORE_HEADERS });
   } finally {
     clearTimeout(timeout);
   }
