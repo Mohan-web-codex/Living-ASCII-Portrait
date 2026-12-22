@@ -1093,3 +1093,30 @@ def test_gzip_compression_ratio_and_repeated_count_view_false(client: TestClient
     viewed = client.get(f"/api/portraits/{slug}")
     assert viewed.status_code == 200
     assert viewed.json()["viewCount"] == 1
+
+
+def test_cold_import_skips_heavy_cv_and_mediapipe() -> None:
+    """Fresh Python subprocess importing app.main must complete quickly without importing cv2/numpy/PIL/mediapipe."""
+    import subprocess
+    import time
+
+    script = (
+        "import sys, time; "
+        "t0 = time.perf_counter(); "
+        "import app.main; "
+        "dt = time.perf_counter() - t0; "
+        "heavy = [m for m in ('cv2', 'numpy', 'PIL', 'mediapipe') if m in sys.modules]; "
+        "assert not heavy, f'Heavy modules loaded eagerly: {heavy}'; "
+        "assert dt < 4.5, f'Cold import took too long: {dt:.2f}s'; "
+        "print(f'ok:{dt:.3f}')"
+    )
+    t0 = time.perf_counter()
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(BACKEND_DIR),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "ok:" in proc.stdout
+    assert time.perf_counter() - t0 < 8.0
