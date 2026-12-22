@@ -505,13 +505,13 @@ export function PortraitViewer({
           </p>
         </div>
 
-        {/* Top-right safe-area cluster: fades in after greeting dissolves into portrait */}
+        {/* Top-right safe-area cluster: fades and settles cleanly once greeting dissolves */}
         <div
           ref={controlsContainerRef}
-          className={`relative flex shrink-0 items-center gap-1.5 transition-opacity duration-500 sm:gap-2 ${
+          className={`relative flex shrink-0 items-center gap-1.5 transition-[opacity,transform] duration-500 ease-out sm:gap-2 ${
             introOpen
-              ? "pointer-events-none opacity-0"
-              : "pointer-events-auto opacity-100"
+              ? "pointer-events-none -translate-y-1 opacity-0"
+              : "pointer-events-auto translate-y-0 opacity-100"
           }`}
         >
           {gyroStatus === "needs-permission" && (
