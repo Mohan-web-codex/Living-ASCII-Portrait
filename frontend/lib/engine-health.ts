@@ -191,6 +191,7 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
     try {
       const res = await fetch("/api/health", {
         cache: "no-store",
+        keepalive: true,
         signal: controller.signal,
       });
       const measuredLatencyMs = Math.max(1, Date.now() - startedAt);

@@ -177,7 +177,10 @@ export function UploadStudio() {
     const file = files[0];
     if (!file) return;
 
-    if (Date.now() - lastIdleProbeAtRef.current > 10 * 60 * 1000) {
+    if (
+      !isOnline &&
+      Date.now() - lastIdleProbeAtRef.current > 12 * 60 * 1000
+    ) {
       lastIdleProbeAtRef.current = Date.now();
       void probeEngineHealth();
     }
