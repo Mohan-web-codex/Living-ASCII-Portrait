@@ -14,6 +14,8 @@
 @layer base {
   html {
     color-scheme: light;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
   }
 
   html.dark {
@@ -22,8 +24,13 @@
 
   body {
     overflow-x: clip;
+    overscroll-behavior: none;
+    min-height: 100svh;
+    min-height: 100dvh;
   }
 }
+
+@custom-variant hover-capable (@media (hover: hover));
 
 /* Keep Aceternity FileUpload compact so Screen 1 fits inside 1280x720 without scrolling */
 .compact-dropzone [role="button"] {

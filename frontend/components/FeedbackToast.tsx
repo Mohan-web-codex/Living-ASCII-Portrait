@@ -44,6 +44,7 @@ export interface FeedbackContextValue {
   pushToast: (input: FeedbackToastInput) => string;
   dismissToast: (id: string) => void;
   clearToasts: () => void;
+  setSheetActive: (open: boolean) => void;
 }
 
 const MAX_VISIBLE_TOASTS = 3;
@@ -99,6 +100,7 @@ const NOOP_CONTEXT: FeedbackContextValue = {
   pushToast: () => "",
   dismissToast: () => {},
   clearToasts: () => {},
+  setSheetActive: () => {},
 };
 
 const FeedbackContext = createContext<FeedbackContextValue>(NOOP_CONTEXT);
@@ -120,6 +122,7 @@ function VariantIcon({ variant }: { variant: FeedbackVariant }) {
 export function FeedbackProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastRecord[]>([]);
   const [paused, setPaused] = useState(false);
+  const [sheetActive, setSheetActive] = useState(false);
   const seqRef = useRef(0);
   const startedAtRef = useRef<Map<string, number>>(new Map());
   const remainingMsRef = useRef<Map<string, number>>(new Map());
@@ -239,7 +242,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<FeedbackContextValue>(
-    () => ({ pushToast, dismissToast, clearToasts }),
+    () => ({ pushToast, dismissToast, clearToasts, setSheetActive }),
     [pushToast, dismissToast, clearToasts]
   );
 
@@ -257,7 +260,11 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
               setPaused(false);
             }
           }}
-          className="pointer-events-none fixed inset-x-3 bottom-[max(1rem,env(safe-area-inset-bottom))] z-[10000] flex flex-col items-end gap-2 sm:inset-x-auto sm:right-6 sm:bottom-6 sm:w-full sm:max-w-[380px]"
+          className={`pointer-events-none fixed inset-x-3 z-[10000] flex flex-col items-end gap-2 sm:inset-x-auto sm:top-auto sm:right-6 sm:bottom-6 sm:w-full sm:max-w-[380px] ${
+            sheetActive
+              ? "top-[max(4.5rem,env(safe-area-inset-top))] bottom-auto"
+              : "bottom-[max(1rem,env(safe-area-inset-bottom))]"
+          }`}
         >
           {toasts.map((toast) => {
             const styles = VARIANT_STYLES[toast.variant];
@@ -308,7 +315,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
                   type="button"
                   onClick={() => dismissToast(toast.id)}
                   aria-label="Dismiss notification"
-                  className="-mr-1 -mt-1 inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-neutral-400 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                  className="-mr-1 -mt-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-neutral-400 transition-colors active:scale-[0.97] hover-capable:hover:bg-white/10 hover-capable:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:h-9 sm:w-9"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
