@@ -48,6 +48,7 @@ export function OccasionIntroStage({
   onComplete,
 }: OccasionIntroStageProps) {
   const [isMobile, setIsMobile] = useState<boolean>(false);
+  const [isShortLandscape, setIsShortLandscape] = useState<boolean>(false);
   const [reducedMotion, setReducedMotion] = useState<boolean>(false);
 
   const [phase, setPhase] = useState<StagePhase>("phaseA");
@@ -71,7 +72,12 @@ export function OccasionIntroStage({
   }, [onComplete, onStartPortraitReveal]);
 
   useEffect(() => {
-    const updateViewport = () => setIsMobile(window.innerWidth < 640);
+    const updateViewport = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      setIsMobile(w < 640);
+      setIsShortLandscape(h < 500 && w > h);
+    };
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     const syncMotion = (matches: boolean) => {
       setReducedMotion(matches);
@@ -227,9 +233,11 @@ export function OccasionIntroStage({
   if (phase === "phaseA") {
     headerTransform = "translate3d(-50%, calc(46dvh - 50%), 0) scale(1)";
   } else if (isDocked) {
-    headerTransform = isMobile
-      ? "translate3d(-50%, max(-6px, calc(env(safe-area-inset-top) - 6px)), 0) scale(0.46)"
-      : "translate3d(-50%, max(-14px, calc(env(safe-area-inset-top) - 12px)), 0) scale(0.42)";
+    headerTransform = isShortLandscape
+      ? "translate3d(-50%, max(-10px, calc(env(safe-area-inset-top) - 10px)), 0) scale(0.36)"
+      : isMobile
+        ? "translate3d(-50%, max(-6px, calc(env(safe-area-inset-top) - 6px)), 0) scale(0.46)"
+        : "translate3d(-50%, max(-14px, calc(env(safe-area-inset-top) - 12px)), 0) scale(0.42)";
   } else {
     headerTransform = isMobile
       ? "translate3d(-50%, -44px, 0) scale(0.34)"
@@ -247,7 +255,7 @@ export function OccasionIntroStage({
           enterDockSequence();
         }
       }}
-      className={`fixed inset-0 z-40 flex flex-col items-center justify-center overflow-hidden bg-black transition-opacity duration-500 ease-out ${
+      className={`fixed inset-0 z-40 flex flex-col items-center justify-center overflow-hidden overscroll-none bg-black select-none transition-opacity duration-500 ease-out ${
         isExiting ? "pointer-events-none opacity-0" : "opacity-100"
       }`}
     >
@@ -361,7 +369,13 @@ export function OccasionIntroStage({
       </div>
 
       {/* Phase B/C/D Clean Stacked Stage: Top Dock -> Unobstructed Art -> Dedication -> Reveal Portrait CTA */}
-      <div className="relative z-20 flex h-dvh w-full flex-col items-center justify-center gap-3 pt-[calc(86px+env(safe-area-inset-top))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(1.1rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] sm:gap-4 sm:pt-[calc(98px+env(safe-area-inset-top))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))]">
+      <div
+        className={`relative z-20 flex h-dvh w-full flex-col items-center justify-center pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] ${
+          isShortLandscape
+            ? "gap-1.5 pt-[calc(58px+env(safe-area-inset-top))]"
+            : "gap-3 pt-[calc(86px+env(safe-area-inset-top))] sm:gap-4 sm:pt-[calc(98px+env(safe-area-inset-top))]"
+        }`}
+      >
         {/* Unobstructed Animated Occasion Art wrapped in FadeContent */}
         <div
           className={`relative flex items-center justify-center transition-all duration-500 ease-out ${
@@ -389,6 +403,7 @@ export function OccasionIntroStage({
                 secondaryColor={config.colors[2]}
                 reducedMotion={reducedMotion}
                 paused={isExiting}
+                className={isShortLandscape ? "!h-[clamp(135px,40dvh,190px)]" : undefined}
               />
             </FadeContent>
           ) : (
@@ -425,7 +440,7 @@ export function OccasionIntroStage({
               ? "opacity 160ms ease-out"
               : "opacity 420ms cubic-bezier(0.16, 1, 0.3, 1), transform 420ms cubic-bezier(0.16, 1, 0.3, 1)",
           }}
-          className={`flex flex-col items-center gap-2 ${
+          className={`flex w-full max-w-[320px] flex-col items-center gap-2 sm:w-auto sm:max-w-none ${
             ctaVisible && !isExiting
               ? "pointer-events-auto translate-y-0 scale-100 opacity-100"
               : "pointer-events-none translate-y-2 scale-[0.95] opacity-0"
@@ -452,7 +467,9 @@ export function OccasionIntroStage({
             hover="brighten"
             backgroundColor="rgba(255, 255, 255, 0.06)"
             borderColor="rgba(255, 255, 255, 0.34)"
-            className="group min-h-[48px] px-7 py-3 text-sm font-medium tracking-wide backdrop-blur-md transition-transform duration-200 hover:scale-[1.03] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:px-8 sm:text-base"
+            className={`group w-full px-7 font-medium tracking-wide backdrop-blur-md transition-transform duration-200 active:scale-[0.97] hover-capable:hover:scale-[1.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:w-auto sm:px-8 sm:text-base ${
+              isShortLandscape ? "min-h-[44px] py-2 text-sm" : "min-h-[52px] py-3 text-sm sm:min-h-[48px]"
+            }`}
           >
             <Sparkles
               aria-hidden="true"
