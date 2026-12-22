@@ -813,35 +813,12 @@ export const LivingAsciiCanvas = forwardRef<
         atlasReady = false;
       },
 
-      update(elapsed: number) {
+      update(elapsed: number, dt = 0.016) {
+        const prevScale = this.scale;
         const zp = smootherstep(REVEAL_END, ZOOM_END, elapsed);
         this.zoomProgress = zp;
 
-        const aspect = vw / Math.max(1, vh);
-        const isMobile = aspect < 1.0;
-        const desiredCloseHeight = 445;
-        const desiredCloseWidth = isMobile
-          ? Math.max(360, faceBoxW * 2.25)
-          : 620;
-        const closeScale = Math.min(
-          vh / desiredCloseHeight,
-          vw / desiredCloseWidth,
-        );
-        const minZoomMult = isMobile ? 1.18 : 1.24;
-        const maxZoomMult = isMobile ? 1.35 : 1.48;
-        let targetScale = Math.max(
-          this.baseScale * minZoomMult,
-          Math.min(this.baseScale * maxZoomMult, closeScale),
-        );
-        if (isMobile) {
-          // Guarantee >= 6% side border clearance and clean top/bottom headroom on narrow phones
-          const maxFitMobile = Math.min((vw * 0.88) / subW, (vh * 0.84) / subH);
-          targetScale = Math.max(
-            this.baseScale * 1.08,
-            Math.min(targetScale, maxFitMobile),
-          );
-        }
-
+        const targetScale = this.zoomTargetScale;
         const postZoom = smoothstep(ZOOM_END, ZOOM_END + 2.5, elapsed);
         const breathZoom =
           postZoom * (Math.sin((elapsed - ZOOM_END) * 0.34) * 0.015);
@@ -875,6 +852,7 @@ export const LivingAsciiCanvas = forwardRef<
         }
 
         this.scale = finalScale;
+        this.zoomVel = dt > 0 ? (finalScale - prevScale) / dt : 0;
         this.offsetX =
           this.baseOffsetX + (closeOffsetX - this.baseOffsetX) * zp;
         this.offsetY =
@@ -1724,7 +1702,7 @@ export const LivingAsciiCanvas = forwardRef<
       const faceBreathY = Math.sin(breathPhase - 0.55) * 0.28 * liveRamp;
       const faceBreathX = Math.sin(elapsed * 0.42) * 0.16 * liveRamp;
 
-      camera.update(elapsed);
+      camera.update(elapsed, dt);
       if (!pausedRef.current) {
         cursor.update(dt);
         eyeSystem.update(dt, elapsed, faceBreathX, faceBreathY);
@@ -1804,7 +1782,6 @@ export const LivingAsciiCanvas = forwardRef<
         let py = by;
         let lum = baseLum[i];
         let charIdx = baseIdx[i];
-        let extraGlow = 0;
 
         // ---- PHASE 1: PORTRAIT MATERIALIZATION (single crisp glyph per cell) ----
         let matAlpha = 1.0;
@@ -1844,7 +1821,6 @@ export const LivingAsciiCanvas = forwardRef<
             const gleam = 1 - sinceLock / 0.42;
             const g2 = gleam * gleam;
             lum = Math.min(255, lum + g2 * 65);
-            extraGlow += g2 * 0.45;
           }
         }
 
@@ -1916,9 +1892,6 @@ export const LivingAsciiCanvas = forwardRef<
           if (elapsed >= tLock && charIdx > 0) {
             const lumRipple = hairWaveCrest * 26 * hw;
             lum = clamp(lum + lumRipple, 28, 255);
-            if (hairWaveCrest > 0.62 && lum > 155) {
-              extraGlow += (hairWaveCrest - 0.62) * 0.45 * hw;
-            }
           }
         } else if (hasEyes && (reg === R_EYE_L || reg === R_EYE_R)) {
           // ---- LAYER 2: REALISTIC ALMOND ASCII EYES ----
@@ -1943,7 +1916,6 @@ export const LivingAsciiCanvas = forwardRef<
                 RAMP_LEN - 1,
               );
             }
-            extraGlow += res.shimmer * 0.78;
           }
         } else if (reg === R_FACE || reg === R_BINDI) {
           // ---- LAYER 3: SUBTLE LIVING BREATHING ----
@@ -2051,7 +2023,6 @@ export const LivingAsciiCanvas = forwardRef<
             if (d2 < spotRadiusSq && charIdx > 0) {
               const spotGlow = Math.exp(-d2 / (2 * 22 * 22));
               lum = clamp(lum + spotGlow * 16 * cursor.presence, 0, 255);
-              extraGlow += spotGlow * 0.14 * cursor.presence;
             }
 
             if (d2 < curRadiusSq && d2 > 0.001) {
@@ -2165,7 +2136,6 @@ export const LivingAsciiCanvas = forwardRef<
 
           if (reg === R_HAIR && dMag > 1.5 && charIdx > 0) {
             lum = clamp(lum + dMag * 1.15 * hairW, 0, 255);
-            extraGlow += Math.min(0.28, dMag * 0.012 * hairW);
           }
         }
 
@@ -2174,7 +2144,6 @@ export const LivingAsciiCanvas = forwardRef<
 
         if (rippleGlint > 0.5 && charIdx > 0) {
           lum = clamp(lum + rippleGlint, 0, 255);
-          extraGlow += Math.min(0.45, rippleGlint / 90);
         }
 
         // Apply client-side contrast adjustment cleanly without any backend roundtrip
@@ -2196,8 +2165,8 @@ export const LivingAsciiCanvas = forwardRef<
 
         const pos = bucketCnt[bIdx]++;
         bucketChar[bIdx][pos] = charIdx;
-        bucketX[bIdx][pos] = sx;
-        bucketY[bIdx][pos] = sy;
+        bucketX[bIdx][pos] = px;
+        bucketY[bIdx][pos] = py;
       }
 
       lastMaxDispPx = frameMaxDispPx;
@@ -2235,8 +2204,8 @@ export const LivingAsciiCanvas = forwardRef<
           );
           const pos = bucketCnt[bIdx]++;
           bucketChar[bIdx][pos] = introGlyphIdx[k];
-          bucketX[bIdx][pos] = sx;
-          bucketY[bIdx][pos] = sy;
+          bucketX[bIdx][pos] = px;
+          bucketY[bIdx][pos] = py;
         }
       }
 
@@ -2279,8 +2248,8 @@ export const LivingAsciiCanvas = forwardRef<
           );
           const pos = bucketCnt[bIdx]++;
           bucketChar[bIdx][pos] = sp.glyphIdx;
-          bucketX[bIdx][pos] = sx;
-          bucketY[bIdx][pos] = sy;
+          bucketX[bIdx][pos] = px;
+          bucketY[bIdx][pos] = py;
         }
       }
 
@@ -2313,46 +2282,83 @@ export const LivingAsciiCanvas = forwardRef<
       usedAtlasLastFrame = canUseAtlas;
 
       if (canUseAtlas) {
-        const zoomRatio = scale / atlasScale;
-        const drawW = atlasSlotW * zoomRatio;
-        const drawH = atlasSlotH * zoomRatio;
-        const halfW = drawW * 0.5;
-        const halfH = drawH * 0.5;
+        const isZoomMoving =
+          Math.abs(camera.zoomVel) >= 0.0005 ||
+          (camera.zoomProgress > 0 && camera.zoomProgress < 1);
         const settledSnap =
           reduced ||
-          (elapsed >= ZOOM_END &&
+          (!isZoomMoving &&
+            elapsed >= ZOOM_END &&
             !curActive &&
             rCount === 0 &&
             !holdBreeze &&
             gustRibbon < 0.02);
         const prevSmooth = ctx.imageSmoothingEnabled;
-        ctx.imageSmoothingEnabled = !settledSnap;
-        for (let b = 0; b < BUCKETS; b++) {
-          const cnt = bucketCnt[b];
-          if (cnt === 0) continue;
-          const srcY = b * atlasSlotPxH;
-          const chars = bucketChar[b];
-          const xs = bucketX[b];
-          const ys = bucketY[b];
-          for (let j = 0; j < cnt; j++) {
-            const cIdx = chars[j];
-            if (cIdx <= 0 || cIdx >= RAMP_LEN) continue;
-            const rawDx = xs[j] - halfW;
-            const rawDy = ys[j] - halfH;
-            const dx = settledSnap ? Math.round(rawDx * dpr) / dpr : rawDx;
-            const dy = settledSnap ? Math.round(rawDy * dpr) / dpr : rawDy;
-            ctx.drawImage(
-              atlasCanvas,
-              cIdx * atlasSlotPxW,
-              srcY,
-              atlasSlotPxW,
-              atlasSlotPxH,
-              dx,
-              dy,
-              drawW,
-              drawH,
-            );
+
+        if (settledSnap) {
+          const zoomRatio = scale / atlasScale;
+          const drawW = atlasSlotW * zoomRatio;
+          const drawH = atlasSlotH * zoomRatio;
+          const halfW = drawW * 0.5;
+          const halfH = drawH * 0.5;
+          ctx.imageSmoothingEnabled = false;
+          for (let b = 0; b < BUCKETS; b++) {
+            const cnt = bucketCnt[b];
+            if (cnt === 0) continue;
+            const srcY = b * atlasSlotPxH;
+            const chars = bucketChar[b];
+            const xs = bucketX[b];
+            const ys = bucketY[b];
+            for (let j = 0; j < cnt; j++) {
+              const cIdx = chars[j];
+              if (cIdx <= 0 || cIdx >= RAMP_LEN) continue;
+              const dx = Math.round((offX + xs[j] * scale - halfW) * dpr) / dpr;
+              const dy = Math.round((offY + ys[j] * scale - halfH) * dpr) / dpr;
+              ctx.drawImage(
+                atlasCanvas,
+                cIdx * atlasSlotPxW,
+                srcY,
+                atlasSlotPxW,
+                atlasSlotPxH,
+                dx,
+                dy,
+                drawW,
+                drawH,
+              );
+            }
           }
+        } else {
+          // Single-matrix GPU zoom transform: zero per-cell coordinate scaling or rounding jitter
+          const portraitSlotW = atlasSlotW / atlasScale;
+          const portraitSlotH = atlasSlotH / atlasScale;
+          const halfPW = portraitSlotW * 0.5;
+          const halfPH = portraitSlotH * 0.5;
+          ctx.setTransform(dpr * scale, 0, 0, dpr * scale, offX * dpr, offY * dpr);
+          ctx.imageSmoothingEnabled = true;
+          for (let b = 0; b < BUCKETS; b++) {
+            const cnt = bucketCnt[b];
+            if (cnt === 0) continue;
+            const srcY = b * atlasSlotPxH;
+            const chars = bucketChar[b];
+            const xs = bucketX[b];
+            const ys = bucketY[b];
+            for (let j = 0; j < cnt; j++) {
+              const cIdx = chars[j];
+              if (cIdx <= 0 || cIdx >= RAMP_LEN) continue;
+              ctx.drawImage(
+                atlasCanvas,
+                cIdx * atlasSlotPxW,
+                srcY,
+                atlasSlotPxW,
+                atlasSlotPxH,
+                xs[j] - halfPW,
+                ys[j] - halfPH,
+                portraitSlotW,
+                portraitSlotH,
+              );
+            }
+          }
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         }
         ctx.imageSmoothingEnabled = prevSmooth;
       } else {
@@ -2367,7 +2373,7 @@ export const LivingAsciiCanvas = forwardRef<
           const xs = bucketX[b];
           const ys = bucketY[b];
           for (let j = 0; j < cnt; j++) {
-            ctx.fillText(RAMP[chars[j]] ?? " ", xs[j], ys[j]);
+            ctx.fillText(RAMP[chars[j]] ?? " ", offX + xs[j] * scale, offY + ys[j] * scale);
           }
         }
       }
