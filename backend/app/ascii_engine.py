@@ -1713,6 +1713,7 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
     )
 
     # Release large source/intermediate arrays promptly for Render Free 512MB safety
+    used_mp_seg = mp_res["person_mask"] is not None
     del rgb, gray_rec709, tone_raw, fg_mask, alpha_mask, mp_res
 
     # Zero outer 1px border & use BORDER_CONSTANT so edges never replicate/bleed into row=ROWS-1 or col=COLS-1
@@ -1982,7 +1983,7 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
             if used_fast_cutout
             else (
                 "mediapipe"
-                if (mp_face is not None or (has_person and get_vision_mode() != "lite" and mp_res.get("person_mask") is not None))
+                if (mp_face is not None or (has_person and get_vision_mode() != "lite" and used_mp_seg))
                 else get_active_vision_backend()
             )
         ),
