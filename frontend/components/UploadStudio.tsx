@@ -686,7 +686,7 @@ export function UploadStudio() {
           type="submit"
           disabled={!canSubmit || isPreparing || isTransitionBusy}
           aria-busy={isPreparing || isTransitionBusy}
-          className="inline-flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-transparent bg-[#e2e8f0] px-4 text-base font-medium text-neutral-950 transition-all active:scale-[0.97] hover-capable:hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/10 disabled:text-neutral-400 sm:min-h-[46px] sm:rounded-lg sm:text-sm"
+          className="inline-flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-transparent bg-[#e2e8f0] px-4 text-base font-medium text-neutral-950 transition-all active:scale-[0.97] hover-capable:hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/10 disabled:text-neutral-400 [@media(hover:hover)_and_(pointer:fine)]:min-h-[48px] sm:rounded-lg [@media(hover:hover)_and_(pointer:fine)]:text-sm"
         >
           {isPreparing ? (
             <>
