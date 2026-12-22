@@ -26,6 +26,7 @@ export interface ASCIITextProps {
   theme?: "dark" | "light";
   dropDuration?: number;
   triggerRippleKey?: number;
+  paused?: boolean;
   onEntranceComplete?: () => void;
   className?: string;
   style?: React.CSSProperties;
@@ -473,6 +474,7 @@ export function ASCIIText({
   theme = "dark",
   dropDuration = 1350,
   triggerRippleKey = 0,
+  paused = false,
   onEntranceComplete,
   className,
   style,
@@ -480,6 +482,15 @@ export function ASCIIText({
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [webglUnsupported, setWebglUnsupported] = useState(false);
+
+  const pausedRef = useRef(paused);
+  const wakeRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    pausedRef.current = paused;
+    if (!paused) {
+      wakeRef.current?.();
+    }
+  }, [paused]);
 
   const onCompleteRef = useRef(onEntranceComplete);
   useEffect(() => {
@@ -776,7 +787,9 @@ export function ASCIIText({
     let active = true;
 
     const tick = (now: number) => {
-      if (!active) return;
+      rafId = 0;
+      if (!active || pausedRef.current) return;
+      if (lastAt === 0) lastAt = now;
 
       const s = propsRef.current;
       const isReduced = reducedMotion.matches;
@@ -881,7 +894,16 @@ export function ASCIIText({
       gl.drawElements(gl.TRIANGLES, quadMesh.count, gl.UNSIGNED_SHORT, 0);
       gl.bindVertexArray(null);
 
-      rafId = requestAnimationFrame(tick);
+      if (!pausedRef.current) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    wakeRef.current = () => {
+      if (active && !rafId && !pausedRef.current) {
+        lastAt = 0;
+        rafId = requestAnimationFrame(tick);
+      }
     };
 
     const onMotionChange = () => {
@@ -895,6 +917,7 @@ export function ASCIIText({
     return () => {
       active = false;
       manualRippleRef.current = null;
+      wakeRef.current = null;
       if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
       reducedMotion.removeEventListener("change", onMotionChange);
@@ -915,6 +938,11 @@ export function ASCIIText({
       gl.deleteVertexArray(quadMesh.vao);
       gl.deleteProgram(prog1);
       gl.deleteProgram(prog2);
+      queueMicrotask(() => {
+        if (!canvas.isConnected && !gl.isContextLost()) {
+          gl.getExtension("WEBGL_lose_context")?.loseContext();
+        }
+      });
     };
   }, [text]);
 

@@ -192,7 +192,10 @@ export function OccasionIntroStage({
       onRevealRef.current();
     }, revealDelay);
     const tDone = window.setTimeout(() => {
-      onCompleteRef.current();
+      // Defer unmount by 1 animation frame after opacity=0 so WebGL teardown causes zero Phase 1 hitch
+      window.requestAnimationFrame(() => {
+        onCompleteRef.current();
+      });
     }, doneDelay);
     dockTimersRef.current.push(tRev, tDone);
   }, [clearScheduledTimers, enterDockSequence, reducedMotion]);
@@ -300,6 +303,7 @@ export function OccasionIntroStage({
           transform: headerTransform,
           transformOrigin: "center top",
           opacity: headerOpacity,
+          willChange: phase === "phaseA" || isExiting ? "transform, opacity" : "auto",
           transition: reducedMotion
             ? "opacity 180ms ease-out"
             : "transform 780ms cubic-bezier(0.22, 1, 0.36, 1), opacity 460ms ease-out",
@@ -324,6 +328,7 @@ export function OccasionIntroStage({
           intro={!reducedMotion}
           idle={!reducedMotion}
           interactive={!isDocked && !isExiting}
+          paused={isExiting}
           dropDuration={1350}
           triggerRippleKey={rippleKey}
         />
@@ -383,6 +388,7 @@ export function OccasionIntroStage({
                 accentColor={config.colors[0]}
                 secondaryColor={config.colors[2]}
                 reducedMotion={reducedMotion}
+                paused={isExiting}
               />
             </FadeContent>
           ) : (

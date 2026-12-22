@@ -19,6 +19,7 @@ interface AsciiArtPieceProps {
   accentColor?: string;
   secondaryColor?: string;
   reducedMotion?: boolean;
+  paused?: boolean;
   className?: string;
 }
 
@@ -489,10 +490,20 @@ export function AsciiArtPiece({
   accentColor = "#ff6188",
   secondaryColor = "#ffd866",
   reducedMotion = false,
+  paused = false,
   className,
 }: AsciiArtPieceProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const pausedRef = useRef(paused);
+  const wakeRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    pausedRef.current = paused;
+    if (!paused) {
+      wakeRef.current?.();
+    }
+  }, [paused]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -528,7 +539,7 @@ export function AsciiArtPiece({
 
     const renderFrame = (now: number) => {
       rafId = 0;
-      if (!active || document.hidden) return;
+      if (!active || document.hidden || pausedRef.current) return;
       const t = (now - startTime) * 0.001;
 
       grid.fill(null);
@@ -591,7 +602,13 @@ export function AsciiArtPiece({
       }
       ctx.globalAlpha = 1;
 
-      if (!reducedMotion && !document.hidden) {
+      if (!reducedMotion && !document.hidden && !pausedRef.current) {
+        rafId = requestAnimationFrame(renderFrame);
+      }
+    };
+
+    wakeRef.current = () => {
+      if (active && !rafId && !document.hidden && !pausedRef.current) {
         rafId = requestAnimationFrame(renderFrame);
       }
     };
@@ -619,6 +636,7 @@ export function AsciiArtPiece({
 
     return () => {
       active = false;
+      wakeRef.current = null;
       document.removeEventListener("visibilitychange", onVisibilityChange);
       if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
