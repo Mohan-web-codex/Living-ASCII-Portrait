@@ -5,6 +5,7 @@ from .runtime_env import apply_runtime_env
 apply_runtime_env()
 
 import gc
+import importlib.util
 import os
 import threading
 import time
@@ -15,8 +16,6 @@ SERVER_BOOT_MONO = time.monotonic()
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 
-import numpy as np
-import PIL
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -115,18 +114,19 @@ _WARMUP_COMPLETED = False
 
 
 def _background_startup(target_storage: PortraitStorage) -> None:
-    """Initialize DB schema and CV models in background so /api/health stays instant (<50ms)."""
+    """Initialize DB schema quickly; only warm up heavy CV models when ENABLE_STARTUP_WARMUP=1."""
     global _WARMUP_COMPLETED
     try:
         target_storage.init_db()
     except Exception:
         pass
-    try:
-        warmup_vision_models()
-        with _STATE_LOCK:
-            _WARMUP_COMPLETED = True
-    except Exception:
-        pass
+    if os.environ.get("ENABLE_STARTUP_WARMUP", "0").strip().lower() in ("1", "true", "on"):
+        try:
+            warmup_vision_models()
+            with _STATE_LOCK:
+                _WARMUP_COMPLETED = True
+        except Exception:
+            pass
 
 
 @asynccontextmanager
@@ -206,8 +206,8 @@ def health_check(response: Response) -> HealthResponse:
         uptimeMs=uptime_ms,
         storage=storage.backend_kind,
         vision=peek_vision_backend(),
-        pillow=bool(PIL.__version__),
-        numpy=bool(np.__version__),
+        pillow=importlib.util.find_spec("PIL") is not None,
+        numpy=importlib.util.find_spec("numpy") is not None,
         engineVersion=4,
     )
 
