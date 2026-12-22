@@ -139,6 +139,11 @@ async def lifespan(_app: FastAPI):
         name="living-ascii-warmup",
         daemon=True,
     ).start()
+    print(
+        f"[living-ascii] boot_ms={APP_BOOT_MS} rss_mb={_get_rss_mb():.1f} "
+        f"vision_mode={get_vision_mode()} storage={target_storage.backend_kind}",
+        flush=True,
+    )
     try:
         yield
     finally:
@@ -175,9 +180,12 @@ app.add_middleware(
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    started = time.perf_counter()
     response = await call_next(request)
+    elapsed_ms = max(0.0, (time.perf_counter() - started) * 1000.0)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.1f}"
     return response
 
 
