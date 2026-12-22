@@ -551,7 +551,7 @@ export function UploadStudio() {
                   target.scrollIntoView({ block: "nearest", behavior: "smooth" });
                 }, 180);
               }}
-              className="h-11 w-full rounded-lg border border-white/15 bg-black/70 px-3 text-base text-white placeholder:text-neutral-400 transition-colors focus:border-[#a5d8ff]/60 focus:bg-black/90 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/25 sm:h-10 sm:text-sm"
+              className="h-11 w-full rounded-lg border border-white/15 bg-black/70 px-3 text-base text-white placeholder:text-neutral-400 transition-colors focus:border-[#a5d8ff]/60 focus:bg-black/90 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/25 sm:h-10 [@media(hover:hover)_and_(pointer:fine)]:text-sm"
             />
           </div>
 
@@ -568,7 +568,7 @@ export function UploadStudio() {
                 name="occasion"
                 value={occasion}
                 onChange={handleOccasionChange}
-                className="h-11 w-full cursor-pointer appearance-none rounded-lg border border-white/15 bg-black/70 pr-9 pl-3 text-base text-white transition-colors focus:border-[#a5d8ff]/60 focus:bg-black/90 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/25 sm:h-10 sm:text-sm"
+                className="h-11 w-full cursor-pointer appearance-none rounded-lg border border-white/15 bg-black/70 pr-9 pl-3 text-base text-white transition-colors focus:border-[#a5d8ff]/60 focus:bg-black/90 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/25 sm:h-10 [@media(hover:hover)_and_(pointer:fine)]:text-sm"
               >
                 {OCCASION_OPTIONS.map((option) => (
                   <option
@@ -627,7 +627,7 @@ export function UploadStudio() {
                       ? "custom-reason-counter studio-submit-error"
                       : "custom-reason-counter"
                   }
-                  className="w-full resize-none rounded-lg border border-white/15 bg-black/70 px-3 py-2 text-base leading-snug text-white placeholder:text-neutral-400 transition-colors focus:border-[#a5d8ff]/60 focus:bg-black/90 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/25 sm:text-sm"
+                  className="w-full resize-none rounded-lg border border-white/15 bg-black/70 px-3 py-2 text-base leading-snug text-white placeholder:text-neutral-400 transition-colors focus:border-[#a5d8ff]/60 focus:bg-black/90 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/25 [@media(hover:hover)_and_(pointer:fine)]:text-sm"
                 />
                 <div className="mt-1 flex items-center justify-between gap-2 px-0.5">
                   <span className="text-[11px] text-neutral-300">
