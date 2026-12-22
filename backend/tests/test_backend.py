@@ -1170,3 +1170,40 @@ def test_pre_cutout_fast_path_never_imports_mediapipe() -> None:
         check=True,
     )
     assert "ok" in proc.stdout
+
+
+def test_lru_cache_etag_304_and_view_count_consistency(client: TestClient) -> None:
+    """GET ?count_view=false must serve from LRU cache with ETag/304 while count_view=true updates DB."""
+    from app import main as main_mod
+
+    img_bytes = _make_portrait_bytes("PNG", size=(240, 260))
+    res = client.post(
+        "/api/portraits",
+        files={"file": ("lru.png", img_bytes, "image/png")},
+        data={"recipientName": "LruTest", "occasion": "Gift"},
+    )
+    assert res.status_code == 201
+    slug = res.json()["slug"]
+    assert main_mod.storage._cache_get(slug) is not None
+
+    r_meta = client.get(f"/api/portraits/{slug}?count_view=false")
+    assert r_meta.status_code == 200
+    assert r_meta.json()["viewCount"] == 0
+    etag = r_meta.headers.get("etag")
+    assert etag and etag.startswith('"p-')
+    assert "max-age=60" in r_meta.headers.get("cache-control", "")
+
+    r_304 = client.get(
+        f"/api/portraits/{slug}?count_view=false",
+        headers={"If-None-Match": etag},
+    )
+    assert r_304.status_code == 304
+
+    r_view1 = client.get(f"/api/portraits/{slug}")
+    assert r_view1.status_code == 200
+    assert r_view1.headers.get("cache-control", "").startswith("no-store")
+    assert r_view1.json()["viewCount"] == 1
+
+    r_view2 = client.get(f"/api/portraits/{slug}")
+    assert r_view2.status_code == 200
+    assert r_view2.json()["viewCount"] == 2
