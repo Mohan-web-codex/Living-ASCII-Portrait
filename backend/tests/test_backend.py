@@ -109,6 +109,7 @@ def test_health_endpoint_non_blocking_during_warmup(
     db_file = tmp_path / "fast_health.db"
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("PORTRAIT_DB_PATH", str(db_file))
+    monkeypatch.setenv("ENABLE_STARTUP_WARMUP", "1")
     test_storage = PortraitStorage(database_url=None, sqlite_path=db_file)
     real_init_db = test_storage.init_db
 

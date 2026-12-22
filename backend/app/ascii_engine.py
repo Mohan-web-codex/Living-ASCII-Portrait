@@ -234,8 +234,16 @@ def are_vision_models_ready() -> bool:
     return _VISION_INITIALIZED and _CASCADES_INITIALIZED
 
 
+def get_vision_mode() -> str:
+    """Return 'lite' for zero-TFLite OpenCV-only mode or 'auto' (default)."""
+    raw = os.environ.get("VISION_MODE", "auto").strip().lower()
+    return "lite" if raw == "lite" else "auto"
+
+
 def peek_vision_backend() -> str:
     """Inspect active or configured vision backend without importing heavy libraries."""
+    if get_vision_mode() == "lite":
+        return "opencv"
     if _VISION_INITIALIZED:
         if _FACE_LANDMARKER is not None or _BINARY_SEGMENTER is not None or _MULTICLASS_SEGMENTER is not None:
             return "mediapipe"
@@ -1660,6 +1668,19 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
             fg_raw = _fill_interior_holes(fg_raw)
             fg_mask = _cleanup_fg_components(fg_raw, excl_m)
             has_person = False
+    elif get_vision_mode() == "lite":
+        cv_face = _detect_face_opencv(gray_rec709)
+        has_face = cv_face is not None
+        active_face = cv_face
+        fg_mask, has_person = _compute_foreground_mask(
+            rgb,
+            gray_rec709,
+            None,
+            has_face,
+            active_face["face_box"] if active_face is not None else None,
+            active_face["excl_mask"] if active_face is not None else None,
+            alpha_mask=alpha_mask,
+        )
     else:
         mp_res = _run_mediapipe(rgb, gray_rec709)
         mp_face = mp_res["face"]
@@ -1979,5 +2000,6 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
         "cells": cells,
     }
     del raw_arr, sm_arr, grad_arr, fg_arr, hair_arr, clothes_arr, blk, raw_sub
-    gc.collect()
+    if len(image_bytes) > 250_000 or (not used_fast_cutout and get_vision_mode() != "lite"):
+        gc.collect()
     return payload

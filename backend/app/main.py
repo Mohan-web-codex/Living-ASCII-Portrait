@@ -254,13 +254,15 @@ async def create_portrait(
         raw_bytes = b""
         raise HTTPException(status_code=413, detail="Uploaded image exceeds 12 MB limit.")
 
+    raw_len = len(raw_bytes)
     try:
         portrait_data = await run_in_threadpool(convert_image_to_ascii, raw_bytes)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
         raw_bytes = b""
-        gc.collect()
+        if raw_len > 250_000:
+            gc.collect()
 
     return await run_in_threadpool(
         storage.create_portrait,
