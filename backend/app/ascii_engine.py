@@ -1,31 +1,95 @@
 from __future__ import annotations
 
 import gc
+import importlib.util
 import io
 import math
 import os
 import threading
-
-os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
-os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
-
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import cv2
-import numpy as np
-from PIL import Image, ImageOps
+from .runtime_env import apply_runtime_env
 
-# Guard against decompression bombs on Render Free 512MB RAM
-Image.MAX_IMAGE_PIXELS = 25_000_000
+apply_runtime_env()
 
-try:
-    import mediapipe as mp
-    from mediapipe.tasks.python import BaseOptions, vision as mp_vision
-except ImportError:  # pragma: no cover
-    mp = None
-    BaseOptions = None
-    mp_vision = None
+_IMPORT_LOCK = threading.Lock()
+cv2: Any = None
+np: Any = None
+Image: Any = None
+ImageOps: Any = None
+mp: Any = None
+mp_vision: Any = None
+BaseOptions: Any = None
+_MEDIAPIPE_IMPORTED = False
+
+
+def _get_np() -> Any:
+    global np
+    if np is not None:
+        return np
+    with _IMPORT_LOCK:
+        if np is None:
+            import numpy as _np
+
+            np = _np
+    return np
+
+
+def _get_pil() -> Tuple[Any, Any]:
+    global Image, ImageOps
+    if Image is not None and ImageOps is not None:
+        return Image, ImageOps
+    with _IMPORT_LOCK:
+        if Image is None or ImageOps is None:
+            from PIL import Image as _Image, ImageOps as _ImageOps
+
+            _Image.MAX_IMAGE_PIXELS = 25_000_000
+            Image = _Image
+            ImageOps = _ImageOps
+    return Image, ImageOps
+
+
+def _get_cv2() -> Any:
+    global cv2
+    if cv2 is not None:
+        return cv2
+    with _IMPORT_LOCK:
+        if cv2 is None:
+            _get_np()
+            import cv2 as _cv2
+
+            try:
+                _cv2.setNumThreads(1)
+            except Exception:
+                pass
+            try:
+                _cv2.ocl.setUseOpenCL(False)
+            except Exception:
+                pass
+            cv2 = _cv2
+    return cv2
+
+
+def _get_mediapipe() -> Tuple[Any, Any, Any]:
+    global mp, mp_vision, BaseOptions, _MEDIAPIPE_IMPORTED
+    if _MEDIAPIPE_IMPORTED:
+        return mp, BaseOptions, mp_vision
+    with _IMPORT_LOCK:
+        if not _MEDIAPIPE_IMPORTED:
+            try:
+                import mediapipe as _mp
+                from mediapipe.tasks.python import BaseOptions as _BaseOptions, vision as _mp_vision
+
+                mp = _mp
+                BaseOptions = _BaseOptions
+                mp_vision = _mp_vision
+            except ImportError:  # pragma: no cover
+                mp = None
+                BaseOptions = None
+                mp_vision = None
+            _MEDIAPIPE_IMPORTED = True
+    return mp, BaseOptions, mp_vision
 
 # Exact 19-character density ramp & 240x100 / 1024x576 canvas for crisp high-definition ASCII clarity
 RAMP = " .,:;-~=+*!?#%@08&$"
@@ -87,16 +151,17 @@ def _init_vision_runners() -> None:
     global _FACE_LANDMARKER, _BINARY_SEGMENTER, _MULTICLASS_SEGMENTER, _VISION_INITIALIZED
     if _VISION_INITIALIZED:
         return
+    mp_mod, base_opts, vision_mod = _get_mediapipe()
     with _RUNNER_LOCK:
         if _VISION_INITIALIZED:
             return
-        if mp is not None and mp_vision is not None and BaseOptions is not None:
+        if mp_mod is not None and vision_mod is not None and base_opts is not None:
             if FACE_MODEL_PATH.exists():
                 try:
-                    _FACE_LANDMARKER = mp_vision.FaceLandmarker.create_from_options(
-                        mp_vision.FaceLandmarkerOptions(
-                            base_options=BaseOptions(model_asset_path=str(FACE_MODEL_PATH)),
-                            running_mode=mp_vision.RunningMode.IMAGE,
+                    _FACE_LANDMARKER = vision_mod.FaceLandmarker.create_from_options(
+                        vision_mod.FaceLandmarkerOptions(
+                            base_options=base_opts(model_asset_path=str(FACE_MODEL_PATH)),
+                            running_mode=vision_mod.RunningMode.IMAGE,
                             num_faces=1,
                             min_face_detection_confidence=0.35,
                             min_face_presence_confidence=0.35,
@@ -107,10 +172,10 @@ def _init_vision_runners() -> None:
 
             if BINARY_SEG_PATH.exists():
                 try:
-                    _BINARY_SEGMENTER = mp_vision.ImageSegmenter.create_from_options(
-                        mp_vision.ImageSegmenterOptions(
-                            base_options=BaseOptions(model_asset_path=str(BINARY_SEG_PATH)),
-                            running_mode=mp_vision.RunningMode.IMAGE,
+                    _BINARY_SEGMENTER = vision_mod.ImageSegmenter.create_from_options(
+                        vision_mod.ImageSegmenterOptions(
+                            base_options=base_opts(model_asset_path=str(BINARY_SEG_PATH)),
+                            running_mode=vision_mod.RunningMode.IMAGE,
                             output_confidence_masks=True,
                             output_category_mask=False,
                         )
@@ -120,10 +185,10 @@ def _init_vision_runners() -> None:
 
             if MULTICLASS_SEG_PATH.exists():
                 try:
-                    _MULTICLASS_SEGMENTER = mp_vision.ImageSegmenter.create_from_options(
-                        mp_vision.ImageSegmenterOptions(
-                            base_options=BaseOptions(model_asset_path=str(MULTICLASS_SEG_PATH)),
-                            running_mode=mp_vision.RunningMode.IMAGE,
+                    _MULTICLASS_SEGMENTER = vision_mod.ImageSegmenter.create_from_options(
+                        vision_mod.ImageSegmenterOptions(
+                            base_options=base_opts(model_asset_path=str(MULTICLASS_SEG_PATH)),
+                            running_mode=vision_mod.RunningMode.IMAGE,
                             output_confidence_masks=True,
                             output_category_mask=False,
                         )
@@ -143,16 +208,17 @@ def _init_haar_cascades() -> None:
     global _HAAR_FACE_CASCADE, _HAAR_EYE_CASCADE, _CASCADES_INITIALIZED
     if _CASCADES_INITIALIZED:
         return
+    cv2_mod = _get_cv2()
     with _CASCADE_LOCK:
         if _CASCADES_INITIALIZED:
             return
-        face_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
+        face_path = Path(cv2_mod.data.haarcascades) / "haarcascade_frontalface_default.xml"
         if face_path.exists():
-            clf = cv2.CascadeClassifier(str(face_path))
+            clf = cv2_mod.CascadeClassifier(str(face_path))
             _HAAR_FACE_CASCADE = None if clf.empty() else clf
-        eye_path = Path(cv2.data.haarcascades) / "haarcascade_eye.xml"
+        eye_path = Path(cv2_mod.data.haarcascades) / "haarcascade_eye.xml"
         if eye_path.exists():
-            clf_e = cv2.CascadeClassifier(str(eye_path))
+            clf_e = cv2_mod.CascadeClassifier(str(eye_path))
             _HAAR_EYE_CASCADE = None if clf_e.empty() else clf_e
         _CASCADES_INITIALIZED = True
 
@@ -169,20 +235,16 @@ def are_vision_models_ready() -> bool:
 
 
 def peek_vision_backend() -> str:
-    """Inspect active or configured vision backend without blocking /api/health."""
+    """Inspect active or configured vision backend without importing heavy libraries."""
     if _VISION_INITIALIZED:
         if _FACE_LANDMARKER is not None or _BINARY_SEGMENTER is not None or _MULTICLASS_SEGMENTER is not None:
             return "mediapipe"
         return "opencv"
-    if (
-        mp is not None
-        and mp_vision is not None
-        and BaseOptions is not None
-        and (
-            FACE_MODEL_PATH.exists()
-            or BINARY_SEG_PATH.exists()
-            or MULTICLASS_SEG_PATH.exists()
-        )
+    has_mp = importlib.util.find_spec("mediapipe") is not None
+    if has_mp and (
+        FACE_MODEL_PATH.exists()
+        or BINARY_SEG_PATH.exists()
+        or MULTICLASS_SEG_PATH.exists()
     ):
         return "mediapipe"
     return "opencv"
@@ -297,6 +359,8 @@ def _decode_rgb(image_bytes: bytes) -> Tuple[np.ndarray, int, int, Optional[np.n
     preserving transparent alpha masks composited strictly onto pure #000000 black.
     Returns (rgb, work_w, work_h, alpha_arr, is_alpha_cutout).
     """
+    pil_img, pil_ops = _get_pil()
+    np_mod = _get_np()
     alpha_arr: Optional[np.ndarray] = None
     is_alpha_cutout = False
     try:
@@ -357,13 +421,14 @@ def _decode_rgb(image_bytes: bytes) -> Tuple[np.ndarray, int, int, Optional[np.n
     if (work_w, work_h) != (orig_w, orig_h):
         rgb = rgb.resize((work_w, work_h), Image.Resampling.LANCZOS)
         if alpha_arr is not None:
-            alpha_arr = cv2.resize(
+            cv2_mod = _get_cv2()
+            alpha_arr = cv2_mod.resize(
                 alpha_arr,
                 (work_w, work_h),
-                interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR,
+                interpolation=cv2_mod.INTER_AREA if scale < 1.0 else cv2_mod.INTER_LINEAR,
             )
 
-    return np.asarray(rgb, dtype=np.uint8), work_w, work_h, alpha_arr, is_alpha_cutout
+    return np_mod.asarray(rgb, dtype=np.uint8), work_w, work_h, alpha_arr, is_alpha_cutout
 
 
 def _refine_dark_pupil_bounded(
@@ -1231,6 +1296,8 @@ def _preprocess_foreground_clahe(
     - Anti-blowout gamma + soft highlight shoulder on bright complexions (top3_frac ~ 0.04-0.13)
     - Eroded interior DoG detail (0.0 outer silhouette edge = zero white halo)
     """
+    _get_np()
+    _get_cv2()
     h, w = rgb.shape[:2]
     r_ch = rgb[:, :, 0].astype(np.float32)
     g_ch = rgb[:, :, 1].astype(np.float32)
@@ -1546,6 +1613,8 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
     schema with dynamic 7-region vision mapping, pure-black background isolation,
     and fast-path bypassing of MediaPipe/GrabCut on pre-cutout images.
     """
+    _get_np()
+    _get_cv2()
     rgb, _w, _h, alpha_mask, is_alpha_cutout = _decode_rgb(image_bytes)
     gray_rec709 = (
         0.2126 * rgb[:, :, 0].astype(np.float32)
