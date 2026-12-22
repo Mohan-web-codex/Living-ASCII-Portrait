@@ -104,7 +104,7 @@ export const FileUpload = ({
         onClick={handleClick}
         onKeyDown={handleKeyDown}
         whileHover="animate"
-        className="group/file relative block w-full cursor-pointer overflow-hidden rounded-lg p-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 dark:focus-visible:ring-white/70"
+        className="group/file relative block w-full cursor-pointer overflow-hidden rounded-lg p-7 transition-transform active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-400 sm:p-10 dark:focus-visible:ring-white/70"
       >
         <input
           ref={fileInputRef}

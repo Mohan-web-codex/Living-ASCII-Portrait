@@ -323,7 +323,7 @@ export function UploadStudio() {
   return (
     <section
       aria-label="Living ASCII Upload Studio"
-      className="mx-auto flex w-full max-w-2xl flex-col justify-center px-3.5 py-2 sm:px-6 sm:py-3"
+      className="mx-auto flex w-full max-w-2xl flex-col justify-center px-3.5 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-3"
     >
       {/* Screen 1 Interactive WebGL2 Ambient Horizon + Contrasty Dark Vignette Scrim */}
       <div className="pointer-events-none fixed inset-0 z-0" aria-hidden="true">
@@ -487,7 +487,7 @@ export function UploadStudio() {
                         }
                         aria-pressed={previewMode === "cutout"}
                         aria-label="Toggle live cutout preview"
-                        className="inline-flex min-h-[36px] cursor-pointer items-center rounded border border-white/20 bg-white/10 px-2 py-0.5 text-[10px] font-medium text-neutral-100 transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:min-h-[26px] sm:px-1.5"
+                        className="inline-flex min-h-[44px] cursor-pointer items-center rounded border border-white/20 bg-white/10 px-2.5 py-1 text-xs font-medium text-neutral-100 transition-colors active:scale-[0.97] hover-capable:hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[10px]"
                       >
                         {previewMode === "cutout" ? "Cutout" : "Original"}
                       </button>
@@ -500,7 +500,7 @@ export function UploadStudio() {
                 <button
                   type="button"
                   onClick={handleChangePhotoClick}
-                  className="inline-flex min-h-[44px] cursor-pointer items-center rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-medium text-neutral-100 transition-colors hover:border-white/35 hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:min-h-[36px]"
+                  className="inline-flex min-h-[44px] cursor-pointer items-center rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-medium text-neutral-100 transition-colors active:scale-[0.97] hover-capable:hover:border-white/35 hover-capable:hover:bg-white/15 hover-capable:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:min-h-[36px]"
                 >
                   Change photo
                 </button>
@@ -508,7 +508,7 @@ export function UploadStudio() {
                   type="button"
                   onClick={handleClearFile}
                   aria-label="Remove selected photo"
-                  className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border border-transparent text-neutral-300 transition-colors hover:border-white/20 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:min-h-[36px] sm:min-w-[36px]"
+                  className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border border-transparent text-neutral-300 transition-colors active:scale-[0.97] hover-capable:hover:border-white/20 hover-capable:hover:bg-white/10 hover-capable:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 sm:min-h-[36px] sm:min-w-[36px]"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -545,6 +545,12 @@ export function UploadStudio() {
               required
               aria-invalid={Boolean(submitError)}
               aria-describedby={submitError ? "studio-submit-error" : undefined}
+              onFocus={(e) => {
+                const target = e.currentTarget;
+                window.setTimeout(() => {
+                  target.scrollIntoView({ block: "nearest", behavior: "smooth" });
+                }, 180);
+              }}
               className="h-11 w-full rounded-lg border border-white/15 bg-black/70 px-3 text-base text-white placeholder:text-neutral-400 transition-colors focus:border-[#a5d8ff]/60 focus:bg-black/90 focus:outline-none focus:ring-2 focus:ring-[#38bdf8]/25 sm:h-10 sm:text-sm"
             />
           </div>
@@ -675,12 +681,12 @@ export function UploadStudio() {
           </div>
         )}
 
-        {/* Primary CTA */}
+        {/* Primary Thumb-Zone CTA */}
         <button
           type="submit"
           disabled={!canSubmit || isPreparing || isTransitionBusy}
           aria-busy={isPreparing || isTransitionBusy}
-          className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent bg-[#e2e8f0] px-4 text-sm font-medium text-neutral-950 transition-colors hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/10 disabled:text-neutral-400"
+          className="inline-flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-transparent bg-[#e2e8f0] px-4 text-base font-medium text-neutral-950 transition-all active:scale-[0.97] hover-capable:hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:border-white/10 disabled:bg-white/10 disabled:text-neutral-400 sm:min-h-[46px] sm:rounded-lg sm:text-sm"
         >
           {isPreparing ? (
             <>
