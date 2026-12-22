@@ -8,6 +8,7 @@ import {
   Copy,
   Download,
   RotateCcw,
+  Share2,
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
@@ -172,7 +173,24 @@ export function PortraitViewer({
     notifyPortraitMounted(slug);
   }, [notifyPortraitMounted, slug]);
 
-  const { pushToast } = useFeedback();
+  const { pushToast, setSheetActive } = useFeedback();
+  const [canNativeShare, setCanNativeShare] = useState(false);
+  const sheetDragStartYRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      setCanNativeShare(
+        typeof navigator !== "undefined" && typeof navigator.share === "function",
+      );
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, []);
+
+  useEffect(() => {
+    setSheetActive(controlsOpen);
+    return () => setSheetActive(false);
+  }, [controlsOpen, setSheetActive]);
+
   const handleSelectTheme = useCallback(
     (nextTheme: PaletteTheme) => {
       setTheme(nextTheme);
@@ -250,6 +268,32 @@ export function PortraitViewer({
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
   }, [announce, pushToast, record, theme]);
+
+  const handleSharePortrait = useCallback(async () => {
+    if (!record) return;
+    const base =
+      typeof window !== "undefined"
+        ? `${window.location.origin}/${record.slug}`
+        : `/${record.slug}`;
+    const shareUrl = theme !== "silver" ? `${base}?t=${theme}` : base;
+
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({
+          title: `For ${record.recipientName} — Living ASCII Portrait`,
+          text: `Open this interactive Living ASCII Portrait for ${record.recipientName}.`,
+          url: shareUrl,
+        });
+        announce("Shared portrait link");
+        return;
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === "AbortError") {
+          return;
+        }
+      }
+    }
+    await handleCopyLink();
+  }, [announce, handleCopyLink, record, theme]);
 
   const handleReplay = useCallback(() => {
     setPaused(false);
@@ -555,9 +599,13 @@ export function PortraitViewer({
 
           <button
             type="button"
-            onClick={handleCopyLink}
-            aria-label={`Copy short portrait link /${record.slug}`}
-            className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-black/70 px-3 text-xs font-medium text-neutral-100 backdrop-blur-md transition-colors hover:border-white/30 hover:bg-black/85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:min-h-[36px] sm:gap-2 sm:px-3"
+            onClick={() => void handleSharePortrait()}
+            aria-label={
+              canNativeShare
+                ? `Share portrait link /${record.slug}`
+                : `Copy short portrait link /${record.slug}`
+            }
+            className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-black/70 px-3 text-xs font-medium text-neutral-100 backdrop-blur-md transition-all active:scale-[0.97] hover-capable:hover:border-white/30 hover-capable:hover:bg-black/85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:min-h-[36px] sm:gap-2 sm:px-3"
           >
             <span className="hidden max-w-[135px] truncate font-mono text-[11px] text-white/65 sm:inline">
               /{record.slug}
@@ -566,6 +614,11 @@ export function PortraitViewer({
               <span className="inline-flex items-center gap-1 text-emerald-300">
                 <Check className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Copied</span>
+              </span>
+            ) : canNativeShare ? (
+              <span className="inline-flex items-center gap-1">
+                <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Share</span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1">
@@ -579,114 +632,167 @@ export function PortraitViewer({
             {announcement}
           </span>
 
-          {/* Compact Collapsed Controls Popover (bottom-anchored safe sheet on <480px mobile) */}
+          {/* Mobile Backdrop + Mobbin-Style Frosted Obsidian Bottom Sheet (<640px) / Anchored Popover (>=640px) */}
           {controlsOpen && (
-            <div
-              ref={controlsDialogRef}
-              id="portrait-studio-controls"
-              role="dialog"
-              aria-modal="false"
-              aria-label="Portrait appearance and export controls"
-              className="fixed right-3 bottom-[max(1rem,env(safe-area-inset-bottom))] left-3 z-40 rounded-2xl border border-white/15 bg-black/85 p-4 text-xs text-neutral-200 shadow-2xl backdrop-blur-md sm:absolute sm:top-[calc(100%+0.5rem)] sm:right-0 sm:bottom-auto sm:left-auto sm:w-64 sm:p-3.5"
-            >
-              <div className="flex flex-col gap-3">
-                <div>
-                  <p className="mb-2 font-mono text-[10px] tracking-wider text-neutral-300 uppercase">
-                    Palette Tint
-                  </p>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {THEME_OPTIONS.map((opt) => {
-                      const selected = theme === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => handleSelectTheme(opt.id)}
-                          aria-label={opt.label}
-                          aria-pressed={selected}
-                          title={opt.label}
-                          className={`flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg border transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:min-h-[36px] ${
-                            selected
-                              ? "border-white/60 bg-white/15"
-                              : "border-white/15 bg-white/[0.04] hover:border-white/30"
-                          }`}
-                        >
-                          <span
-                            className={`h-4 w-4 rounded-full sm:h-3.5 sm:w-3.5 ${opt.swatchClass}`}
-                          />
-                        </button>
-                      );
-                    })}
+            <>
+              <div
+                aria-hidden="true"
+                onClick={() => {
+                  setControlsOpen(false);
+                  controlsTriggerRef.current?.focus({ preventScroll: true });
+                }}
+                className="fixed inset-0 z-30 bg-black/55 backdrop-blur-[2px] sm:hidden"
+              />
+              <div
+                ref={controlsDialogRef}
+                id="portrait-studio-controls"
+                role="dialog"
+                aria-modal="false"
+                aria-label="Portrait appearance and export controls"
+                onTouchStart={(e) => {
+                  sheetDragStartYRef.current = e.touches[0]?.clientY ?? null;
+                }}
+                onTouchEnd={(e) => {
+                  const startY = sheetDragStartYRef.current;
+                  sheetDragStartYRef.current = null;
+                  const endY = e.changedTouches[0]?.clientY;
+                  if (
+                    startY !== null &&
+                    typeof endY === "number" &&
+                    endY - startY > 56
+                  ) {
+                    setControlsOpen(false);
+                    controlsTriggerRef.current?.focus({ preventScroll: true });
+                  }
+                }}
+                className="fixed inset-x-0 bottom-0 z-40 rounded-t-2xl border-t border-white/15 bg-[#070709]/96 px-4 pt-2.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-xs text-neutral-200 shadow-[0_-18px_60px_rgba(0,0,0,0.85)] backdrop-blur-2xl sm:absolute sm:inset-x-auto sm:top-[calc(100%+0.5rem)] sm:right-0 sm:bottom-auto sm:w-64 sm:rounded-2xl sm:border sm:bg-black/88 sm:p-3.5 sm:shadow-2xl sm:backdrop-blur-md"
+              >
+                <div
+                  aria-hidden="true"
+                  className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/25 sm:hidden"
+                />
+                <div className="flex flex-col gap-3.5 sm:gap-3">
+                  <div>
+                    <p className="mb-2 font-mono text-[10px] tracking-wider text-neutral-300 uppercase">
+                      Palette Tint
+                    </p>
+                    <div className="grid grid-cols-4 gap-2 sm:gap-1.5">
+                      {THEME_OPTIONS.map((opt) => {
+                        const selected = theme === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => handleSelectTheme(opt.id)}
+                            aria-label={opt.label}
+                            aria-pressed={selected}
+                            title={opt.label}
+                            className={`flex min-h-[44px] cursor-pointer items-center justify-center rounded-xl border transition-all active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:min-h-[36px] sm:rounded-lg ${
+                              selected
+                                ? "border-white/60 bg-white/15"
+                                : "border-white/15 bg-white/[0.04] hover-capable:hover:border-white/30"
+                            }`}
+                          >
+                            <span
+                              className={`h-4 w-4 rounded-full sm:h-3.5 sm:w-3.5 ${opt.swatchClass}`}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
 
-                <div>
-                  <div className="mb-1 flex items-center justify-between font-mono text-[10px] text-neutral-300">
-                    <label htmlFor="portrait-contrast-slider" className="uppercase">
-                      Contrast
+                  <div>
+                    <div className="mb-1.5 flex items-center justify-between font-mono text-[10px] text-neutral-300">
+                      <label htmlFor="portrait-contrast-slider" className="uppercase">
+                        Contrast
+                      </label>
+                      <span className="tabular-nums text-neutral-100">
+                        {contrast.toFixed(2)}×
+                      </span>
+                    </div>
+                    <input
+                      id="portrait-contrast-slider"
+                      type="range"
+                      min={0.85}
+                      max={1.25}
+                      step={0.05}
+                      value={contrast}
+                      onChange={(e) => setContrast(parseFloat(e.target.value))}
+                      className="h-8 w-full cursor-pointer accent-[#d8e0e8] sm:h-2"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="portrait-glow-toggle"
+                      className="cursor-pointer font-mono text-[10px] tracking-wider text-neutral-300 uppercase"
+                    >
+                      Silver Bloom
                     </label>
-                    <span className="tabular-nums text-neutral-100">
-                      {contrast.toFixed(2)}×
-                    </span>
+                    <button
+                      id="portrait-glow-toggle"
+                      type="button"
+                      role="switch"
+                      aria-checked={glowEnabled}
+                      onClick={() => setGlowEnabled((g) => !g)}
+                      className={`inline-flex h-8 w-14 cursor-pointer items-center rounded-full border px-0.5 transition-colors active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:h-6 sm:w-10 ${
+                        glowEnabled
+                          ? "border-white/35 bg-[#d8e0e8]/30 justify-end"
+                          : "border-white/15 bg-white/5 justify-start"
+                      }`}
+                    >
+                      <span className="h-6 w-6 rounded-full bg-[#d8e0e8] sm:h-4 sm:w-4" />
+                    </button>
                   </div>
-                  <input
-                    id="portrait-contrast-slider"
-                    type="range"
-                    min={0.85}
-                    max={1.25}
-                    step={0.05}
-                    value={contrast}
-                    onChange={(e) => setContrast(parseFloat(e.target.value))}
-                    className="h-6 w-full cursor-pointer accent-[#d8e0e8] sm:h-2"
-                  />
-                </div>
 
-                <div className="flex items-center justify-between">
-                  <label
-                    htmlFor="portrait-glow-toggle"
-                    className="cursor-pointer font-mono text-[10px] tracking-wider text-neutral-300 uppercase"
-                  >
-                    Silver Bloom
-                  </label>
-                  <button
-                    id="portrait-glow-toggle"
-                    type="button"
-                    role="switch"
-                    aria-checked={glowEnabled}
-                    onClick={() => setGlowEnabled((g) => !g)}
-                    className={`inline-flex h-7 w-12 cursor-pointer items-center rounded-full border px-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:h-6 sm:w-10 ${
-                      glowEnabled
-                        ? "border-white/35 bg-[#d8e0e8]/30 justify-end"
-                        : "border-white/15 bg-white/5 justify-start"
-                    }`}
-                  >
-                    <span className="h-5 w-5 rounded-full bg-[#d8e0e8] sm:h-4 sm:w-4" />
-                  </button>
-                </div>
+                  <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-col sm:gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setControlsOpen(false);
+                        handleReplay();
+                      }}
+                      className="flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] font-medium text-neutral-200 transition-all active:scale-[0.97] hover-capable:hover:border-white/30 hover-capable:hover:bg-white/12 hover-capable:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:hidden"
+                    >
+                      <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                      <span>Replay Portrait</span>
+                    </button>
 
-                <div className="flex flex-col gap-1.5">
-                  <button
-                    type="button"
-                    onClick={handleReplayGreeting}
-                    className="flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.06] font-medium text-neutral-200 transition-colors hover:border-white/30 hover:bg-white/12 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:min-h-[36px]"
-                  >
-                    <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
-                    <span>Replay Greeting</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={handleReplayGreeting}
+                      className="flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] font-medium text-neutral-200 transition-all active:scale-[0.97] hover-capable:hover:border-white/30 hover-capable:hover:bg-white/12 hover-capable:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:min-h-[36px] sm:rounded-lg"
+                    >
+                      <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                      <span>Replay Greeting</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void handleSavePng();
-                    }}
-                    className="flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-white/20 bg-white/10 font-medium text-neutral-100 transition-colors hover:border-white/35 hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:min-h-[36px]"
-                  >
-                    <Download className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
-                    <span>Save PNG Snapshot</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleSavePng();
+                      }}
+                      className="flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 font-medium text-neutral-100 transition-all active:scale-[0.97] hover-capable:hover:border-white/35 hover-capable:hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:min-h-[36px] sm:rounded-lg"
+                    >
+                      <Download className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                      <span>Save PNG</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleCopyLink();
+                      }}
+                      className="flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/20 bg-white/10 font-medium text-neutral-100 transition-all active:scale-[0.97] hover-capable:hover:border-white/35 hover-capable:hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-black sm:hidden"
+                    >
+                      <Copy className="h-4 w-4" aria-hidden="true" />
+                      <span>Copy Link</span>
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
+            </>
           )}
         </div>
       </header>
