@@ -820,12 +820,15 @@ export const LivingAsciiCanvas = forwardRef<
 
         const targetScale = this.zoomTargetScale;
         const postZoom = smoothstep(ZOOM_END, ZOOM_END + 2.5, elapsed);
-        const breathZoom =
-          postZoom * (Math.sin((elapsed - ZOOM_END) * 0.34) * 0.015);
+        const breathOmega = (Math.PI * 2) / 4.8;
+        const breathWave =
+          0.65 * Math.sin((elapsed - ZOOM_END) * breathOmega) +
+          0.25 * Math.sin(2 * (elapsed - ZOOM_END) * breathOmega - 0.6);
+        const breathZoom = postZoom * (breathWave * 0.0035);
         const breathPanX =
-          postZoom * (Math.sin((elapsed - ZOOM_END) * 0.23) * 3.0);
+          postZoom * (Math.sin((elapsed - ZOOM_END) * 0.23) * 2.6);
         const breathPanY =
-          postZoom * (Math.cos((elapsed - ZOOM_END) * 0.29) * 2.2);
+          postZoom * (breathWave * 1.9);
 
         const focusBaseX = hasEyes ? FACE_CX : subCx;
         const focusBaseY = hasEyes ? FACE_CY + 6 : subTop + subH * 0.38;
@@ -1175,7 +1178,7 @@ export const LivingAsciiCanvas = forwardRef<
               this.blinkTimer = 0;
             }
           } else if (this.blinkState === "closing") {
-            const closeDur = 0.078;
+            const closeDur = 0.055;
             this.blinkTimer += dt;
             const p = clamp(this.blinkTimer / closeDur, 0, 1);
             this.blink = p * p * (2.2 - 1.2 * p);
@@ -1185,7 +1188,7 @@ export const LivingAsciiCanvas = forwardRef<
               this.blinkTimer = 0;
             }
           } else if (this.blinkState === "hold") {
-            const holdDur = 0.036;
+            const holdDur = 0.028;
             this.blinkTimer += dt;
             this.blink = 1;
             if (this.blinkTimer >= holdDur) {
@@ -1193,7 +1196,7 @@ export const LivingAsciiCanvas = forwardRef<
               this.blinkTimer = 0;
             }
           } else if (this.blinkState === "opening") {
-            const openDur = 0.145;
+            const openDur = 0.115;
             this.blinkTimer += dt;
             const p = clamp(this.blinkTimer / openDur, 0, 1);
             const inv = 1 - p;
@@ -1203,13 +1206,13 @@ export const LivingAsciiCanvas = forwardRef<
               this.blinkState = "idle";
               if (this.doubleBlinkPending) {
                 this.doubleBlinkPending = false;
-                this.nextBlinkIn = 0.19 + Math.random() * 0.11;
+                this.nextBlinkIn = 0.18 + Math.random() * 0.10;
               } else if (cursorActiveWeight > 0.35 && cursor.speed > 25) {
                 this.nextBlinkIn = 4.0 + Math.random() * 4.5;
-                this.doubleBlinkPending = Math.random() < 0.12;
+                this.doubleBlinkPending = Math.random() < 0.14;
               } else {
                 this.nextBlinkIn = 2.7 + Math.random() * 3.7;
-                this.doubleBlinkPending = Math.random() < 0.17;
+                this.doubleBlinkPending = Math.random() < 0.14;
               }
             }
           }
@@ -1217,9 +1220,10 @@ export const LivingAsciiCanvas = forwardRef<
 
         this.idleSaccadeTimer -= dt;
         if (this.idleSaccadeTimer <= 0) {
-          this.idleSaccadeTimer = 2.2 + Math.random() * 3.6;
-          this.idleTargetX = (Math.random() - 0.5) * 0.13;
-          this.idleTargetY = (Math.random() - 0.5) * 0.075;
+          this.idleSaccadeTimer = 2.8 + Math.random() * 3.0;
+          const dirX = Math.random() < 0.5 ? -1 : 1;
+          this.idleTargetX = dirX * (0.14 + Math.random() * 0.08);
+          this.idleTargetY = (Math.random() - 0.5) * 0.14;
         }
 
         if (cursorActiveWeight > 0.02 && elapsed > 4.2 && cursor.smoothSx > -5000) {
@@ -1678,7 +1682,7 @@ export const LivingAsciiCanvas = forwardRef<
               ? 0
               : Math.max(0, (effectiveNow - startTime - pausedAccumMsRef.current) * 0.001);
 
-      // Autonomous gentle wind gusts every ~8.5-11.5s while idle
+      // Autonomous gentle wind gusts every ~7-11s while idle
       let gustRibbon = 0;
       if (!reduced && !pausedRef.current && elapsed > REVEAL_END) {
         if (autoGustProgress < 1) {
@@ -1687,7 +1691,7 @@ export const LivingAsciiCanvas = forwardRef<
         } else {
           nextAutoGustIn -= dt;
           if (nextAutoGustIn <= 0) {
-            nextAutoGustIn = 8.5 + Math.random() * 3.5;
+            nextAutoGustIn = 7.0 + Math.random() * 4.0;
             triggerGustPulse(Math.random() < 0.5 ? 1 : -1);
           }
         }
@@ -1696,10 +1700,15 @@ export const LivingAsciiCanvas = forwardRef<
       const wind = computeWindState(elapsed, gustRibbon);
       const hairFlowStrength = reduced ? 0 : smoothstep(0.6, 5.4, elapsed);
       const liveRamp = reduced ? 0 : smoothstep(3.8, 6.2, elapsed);
-      const breathPhase = elapsed * 1.15;
-      const bodyBreathY = Math.sin(breathPhase) * 0.72 * liveRamp;
-      const handBreathY = Math.sin(breathPhase - 0.35) * 0.44 * liveRamp;
-      const faceBreathY = Math.sin(breathPhase - 0.55) * 0.28 * liveRamp;
+      const breathOmega = (Math.PI * 2) / 4.8;
+      const breathCurve =
+        (0.65 * Math.sin(elapsed * breathOmega) +
+          0.25 * Math.sin(2 * elapsed * breathOmega - 0.6)) *
+        liveRamp;
+      const bodyBreathY = breathCurve * 0.85;
+      const handBreathY = breathCurve * 0.52;
+      const faceBreathY = breathCurve * 0.30;
+      const hairNodY = breathCurve * 0.13;
       const faceBreathX = Math.sin(elapsed * 0.42) * 0.16 * liveRamp;
 
       camera.update(elapsed, dt);
@@ -1885,9 +1894,12 @@ export const LivingAsciiCanvas = forwardRef<
             waveCrest = 0.6 * w1 + 0.4 * w2;
           }
 
-          hairWaveCrest = waveCrest + gustRibbon * 0.42;
-          px += waveX;
-          py += waveY;
+          const travelWave = Math.sin(
+            (bx / CELL_W) * 0.09 + (by / CELL_H) * 0.04 - elapsed * 2.3,
+          );
+          hairWaveCrest = 0.72 * waveCrest + 0.28 * travelWave + gustRibbon * 0.48;
+          px += waveX + travelWave * (1.8 + gustRibbon * 3.2) * hw;
+          py += waveY + hairNodY;
 
           if (elapsed >= tLock && charIdx > 0) {
             const lumRipple = hairWaveCrest * 26 * hw;
@@ -1943,8 +1955,8 @@ export const LivingAsciiCanvas = forwardRef<
           const breath = Math.sin(
             elapsed * (0.45 + seedC[i] * 0.4) + seedA[i] * 31.4,
           );
-          const hiWeight = lum > 155 ? 1.0 : 0.55;
-          lum = clamp(lum + (flicker * 10.5 + breath * 5.5) * hiWeight, 22, 255);
+          const hiWeight = lum > 170 ? 1.18 : lum > 145 ? 0.92 : 0.55;
+          lum = clamp(lum + (flicker * 10.5 + breath * 5.8) * hiWeight, 22, 255);
 
           const cyclePeriod = 2.6 + seedB[i] * 3.2;
           const slowShift =
