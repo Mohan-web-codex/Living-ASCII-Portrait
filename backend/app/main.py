@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+from .runtime_env import apply_runtime_env
+
+apply_runtime_env()
+
 import gc
 import os
 import threading
 import time
 from collections import deque
-
-os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
-os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 
 SERVER_BOOT_MONO = time.monotonic()
 
