@@ -5,6 +5,7 @@ import os
 import queue
 import sqlite3
 import threading
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, TypeVar
@@ -22,6 +23,7 @@ T = TypeVar("T")
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SQLITE_PATH = BACKEND_ROOT / "data" / "portraits.db"
+LRU_MAX_ENTRIES = 64
 
 
 class PortraitStorage:
@@ -36,6 +38,23 @@ class PortraitStorage:
         self._initialized = False
         self._last_error: Optional[str] = None
         self._pg_pool: queue.LifoQueue[Any] = queue.LifoQueue(maxsize=4)
+        self._cache_lock = threading.Lock()
+        self._lru_cache: OrderedDict[str, PortraitResponse] = OrderedDict()
+
+    def _cache_get(self, slug: str) -> Optional[PortraitResponse]:
+        with self._cache_lock:
+            item = self._lru_cache.get(slug)
+            if item is None:
+                return None
+            self._lru_cache.move_to_end(slug)
+            return item.model_copy()
+
+    def _cache_put(self, record: PortraitResponse) -> None:
+        with self._cache_lock:
+            self._lru_cache[record.slug] = record.model_copy()
+            self._lru_cache.move_to_end(record.slug)
+            while len(self._lru_cache) > LRU_MAX_ENTRIES:
+                self._lru_cache.popitem(last=False)
 
     @property
     def backend_kind(self) -> str:
@@ -179,12 +198,15 @@ class PortraitStorage:
             slug = generate_unique_slug(recipient_name, suffix_length=suffix_len)
             try:
                 if self.database_url:
-                    return self._insert_postgres(
+                    created = self._insert_postgres(
                         slug, recipient_name, occasion, custom_reason, serialized_data
                     )
-                return self._insert_sqlite(
-                    slug, recipient_name, occasion, custom_reason, serialized_data
-                )
+                else:
+                    created = self._insert_sqlite(
+                        slug, recipient_name, occasion, custom_reason, serialized_data
+                    )
+                self._cache_put(created)
+                return created
             except Exception as exc:
                 msg = str(exc).lower()
                 if "unique" in msg or "duplicate" in msg:
@@ -266,7 +288,39 @@ class PortraitStorage:
     def get_portrait_by_slug(
         self, slug: str, increment_view: bool = True
     ) -> Optional[PortraitResponse]:
+        cached = self._cache_get(slug)
+        if cached is not None and not increment_view:
+            return cached
+
         self.init_db()
+
+        if cached is not None and increment_view:
+            if self.database_url:
+                def _bump_pg(conn: Any) -> Optional[int]:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "UPDATE portraits SET view_count = view_count + 1 WHERE slug = %s RETURNING view_count",
+                            (slug,),
+                        )
+                        row = cur.fetchone()
+                        return int(row["view_count"]) if row else None
+
+                new_count = self._with_pg_conn(_bump_pg)
+            else:
+                with sqlite3.connect(self.sqlite_path) as conn:
+                    cur = conn.execute(
+                        "UPDATE portraits SET view_count = view_count + 1 WHERE slug = ? RETURNING view_count",
+                        (slug,),
+                    )
+                    row = cur.fetchone()
+                    conn.commit()
+                    new_count = int(row[0]) if row else None
+
+            if new_count is not None:
+                updated = cached.model_copy(update={"viewCount": new_count})
+                self._cache_put(updated)
+                return updated
+
         if self.database_url:
             def _fetch_pg(conn: Any) -> Optional[PortraitResponse]:
                 with conn.cursor() as cur:
@@ -311,7 +365,10 @@ class PortraitStorage:
                         portraitData=data,
                     )
 
-            return self._with_pg_conn(_fetch_pg)
+            record = self._with_pg_conn(_fetch_pg)
+            if record is not None:
+                self._cache_put(record)
+            return record
 
         with sqlite3.connect(self.sqlite_path) as conn:
             conn.row_factory = sqlite3.Row
@@ -338,7 +395,7 @@ class PortraitStorage:
             conn.commit()
             if not row:
                 return None
-            return PortraitResponse(
+            record = PortraitResponse(
                 slug=row["slug"],
                 recipientName=row["recipient_name"],
                 occasion=row["occasion"],
@@ -347,3 +404,5 @@ class PortraitStorage:
                 viewCount=int(row["view_count"]),
                 portraitData=json.loads(row["portrait_data"]),
             )
+            self._cache_put(record)
+            return record
