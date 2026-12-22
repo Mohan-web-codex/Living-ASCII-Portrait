@@ -731,7 +731,8 @@ def test_reupload_same_image_fresh_slugs_and_gzip_transfer(client: TestClient) -
     )
     assert gz_res.status_code == 200
     assert gz_res.headers.get("content-encoding") == "gzip"
-    assert gz_res.headers.get("cache-control", "").startswith("no-store")
+    assert "public" in gz_res.headers.get("cache-control", "")
+    assert gz_res.headers.get("etag")
     assert gz_res.json()["viewCount"] == 0
     # Raw bytes in httpx get decompressed, check Content-Length header on wire < 60 KB
     wire_bytes = int(gz_res.headers.get("content-length", "0"))

@@ -150,7 +150,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(GZipMiddleware, minimum_size=1024)
+app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=5)
 
 _raw_origins = (
     os.environ.get("ALLOWED_ORIGINS")
@@ -273,13 +273,27 @@ async def create_portrait(
 
 @app.get("/api/portraits/{slug}", response_model=PortraitResponse)
 def get_portrait(
-    slug: str, response: Response, count_view: bool = True
-) -> PortraitResponse:
-    response.headers["Cache-Control"] = "no-store, max-age=0"
+    slug: str, request: Request, response: Response, count_view: bool = True
+) -> Any:
     clean_slug = slug.strip().lower()
     if not clean_slug or clean_slug in RESERVED_SLUGS:
+        response.headers["Cache-Control"] = "no-store, max-age=0"
         raise HTTPException(status_code=404, detail="Portrait not found.")
     record = storage.get_portrait_by_slug(clean_slug, increment_view=count_view)
     if not record:
+        response.headers["Cache-Control"] = "no-store, max-age=0"
         raise HTTPException(status_code=404, detail="Portrait not found.")
+
+    if not count_view:
+        etag = f'"p-{record.slug}-v{record.portraitData.get("engineVersion", 4)}"'
+        headers = {
+            "ETag": etag,
+            "Cache-Control": "public, max-age=60, stale-while-revalidate=300",
+        }
+        if_none_match = (request.headers.get("if-none-match") or "").strip()
+        if if_none_match == etag:
+            return Response(status_code=304, headers=headers)
+        response.headers.update(headers)
+    else:
+        response.headers["Cache-Control"] = "no-store, max-age=0"
     return record
