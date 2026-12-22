@@ -71,7 +71,8 @@ class PortraitStorage:
                     self.database_url,
                     autocommit=True,
                     row_factory=dict_row,
-                    connect_timeout=10,
+                    connect_timeout=5,
+                    prepare_threshold=None,
                 )
             if not getattr(conn, "closed", True):
                 return conn
