@@ -232,12 +232,12 @@ def _get_rss_mb() -> float:
     return 0.0
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def root_status() -> dict[str, Any]:
     return {"service": "living-ascii-api", "status": "ok", "engineVersion": 4}
 
 
-@app.get("/api/health", response_model=HealthResponse)
+@app.api_route("/api/health", methods=["GET", "HEAD"], response_model=HealthResponse)
 def health_check(response: Response) -> HealthResponse:
     response.headers["Cache-Control"] = "no-store, max-age=0"
     db_ready = storage.is_ready
