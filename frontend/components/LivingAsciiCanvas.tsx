@@ -679,6 +679,7 @@ export const LivingAsciiCanvas = forwardRef<
     let atlasSlotPxW = 0;
     let atlasSlotPxH = 0;
     let atlasReady = false;
+    let atlasRebuildCount = 0;
 
     const vignetteCanvas = document.createElement("canvas");
     const vignetteCtx = vignetteCanvas.getContext("2d", { alpha: true });
@@ -722,6 +723,7 @@ export const LivingAsciiCanvas = forwardRef<
       atlasSlotPxW = slotPxW;
       atlasSlotPxH = slotPxH;
       atlasReady = true;
+      atlasRebuildCount++;
     };
 
     // =========================================================================
@@ -729,7 +731,7 @@ export const LivingAsciiCanvas = forwardRef<
     // =========================================================================
     let vw = window.innerWidth;
     let vh = window.innerHeight;
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let dpr = Math.min(window.devicePixelRatio || 1, vw < 640 ? 1.5 : 2);
 
     const camera = {
       scale: 1,
@@ -742,18 +744,19 @@ export const LivingAsciiCanvas = forwardRef<
       zoomProgress: 0,
       zoomVel: 0,
 
-      resize() {
+      resize(heightOnlyUrlBar = false) {
         vw = window.innerWidth;
         vh = window.innerHeight;
-        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        dpr = Math.min(window.devicePixelRatio || 1, vw < 640 ? 1.5 : 2);
 
         canvas.width = Math.round(vw * dpr);
         canvas.height = Math.round(vh * dpr);
         canvas.style.width = `${vw}px`;
         canvas.style.height = `${vh}px`;
 
-        glowCanvas.width = Math.max(1, Math.round(vw * 0.2));
-        glowCanvas.height = Math.max(1, Math.round(vh * 0.2));
+        const bloomScale = vw < 640 ? 0.16 : 0.2;
+        glowCanvas.width = Math.max(1, Math.round(vw * bloomScale));
+        glowCanvas.height = Math.max(1, Math.round(vh * bloomScale));
         glowCanvas2.width = Math.max(1, Math.round(vw * 0.11));
         glowCanvas2.height = Math.max(1, Math.round(vh * 0.11));
 
@@ -776,14 +779,19 @@ export const LivingAsciiCanvas = forwardRef<
           vignetteCtx.fillRect(0, 0, vw, vh);
         }
 
+        if (heightOnlyUrlBar && atlasReady) {
+          // Keep pre-baked atlas intact and preserve current zoom framing during mobile URL-bar collapse
+          return;
+        }
+
         const aspect = vw / Math.max(1, vh);
         const isMobile = aspect < 1.0;
         if (aspect >= 1.28) {
           // Desktop: fit active cell bbox inside 82% x 82% for balanced ~9% black frame margin
           this.baseScale = Math.min((vw * 0.82) / subW, (vh * 0.82) / subH);
         } else {
-          // Mobile / portrait: fit inside 78% width x 78% height so zoom keeps clear side margins
-          this.baseScale = Math.min((vw * 0.78) / subW, (vh * 0.78) / subH);
+          // Mobile / portrait: fit inside 88% width x 78% height for clean margins
+          this.baseScale = Math.min((vw * 0.88) / subW, (vh * 0.78) / subH);
         }
 
         const desiredCloseHeight = 445;
@@ -794,14 +802,14 @@ export const LivingAsciiCanvas = forwardRef<
           vh / desiredCloseHeight,
           vw / desiredCloseWidth,
         );
-        const minZoomMult = isMobile ? 1.18 : 1.24;
-        const maxZoomMult = isMobile ? 1.35 : 1.48;
+        const minZoomMult = isMobile ? 1.16 : 1.24;
+        const maxZoomMult = isMobile ? 1.30 : 1.46;
         let zTarget = Math.max(
           this.baseScale * minZoomMult,
           Math.min(this.baseScale * maxZoomMult, closeScale),
         );
         if (isMobile) {
-          const maxFitMobile = Math.min((vw * 0.88) / subW, (vh * 0.84) / subH);
+          const maxFitMobile = Math.min((vw * 0.88) / subW, (vh * 0.82) / subH);
           zTarget = Math.max(
             this.baseScale * 1.08,
             Math.min(zTarget, maxFitMobile),
@@ -1445,7 +1453,18 @@ export const LivingAsciiCanvas = forwardRef<
       cursor.onLeave(false);
     };
 
-    const onResize = () => camera.resize();
+    const onResize = () => {
+      const nextW = window.innerWidth;
+      const nextH = window.innerHeight;
+      const isCoarseOrNarrow =
+        window.matchMedia("(pointer: coarse)").matches || nextW < 640;
+      const isMinorUrlBarJitter =
+        atlasReady &&
+        isCoarseOrNarrow &&
+        nextW === vw &&
+        Math.abs(nextH - vh) < 110;
+      camera.resize(isMinorUrlBarJitter);
+    };
 
     window.addEventListener("pointerdown", onPointerDown, { passive: true });
     window.addEventListener("pointermove", onPointerMove, { passive: true });
@@ -2405,10 +2424,10 @@ export const LivingAsciiCanvas = forwardRef<
         ctx.save();
         ctx.imageSmoothingEnabled = true;
         ctx.globalCompositeOperation = "lighter";
-        ctx.globalAlpha = 0.22;
+        ctx.globalAlpha = frameTimeEmaMs > 22 ? 0.16 : 0.22;
         ctx.drawImage(glowCanvas, 0, 0, vw, vh);
 
-        if (glowCtx2 && frameTimeEmaMs < 24) {
+        if (glowCtx2 && frameTimeEmaMs < 22) {
           const gw2 = glowCanvas2.width;
           const gh2 = glowCanvas2.height;
           glowCtx2.setTransform(1, 0, 0, 1, 0, 0);
@@ -2474,6 +2493,7 @@ export const LivingAsciiCanvas = forwardRef<
           ripples: ripples.length,
           avgFrameMs: frameTimeEmaMs,
           usingAtlas: usedAtlasLastFrame,
+          atlasRebuilds: atlasRebuildCount,
           exportCleanSnapshot: () => renderCleanSnapshotRef.current?.() ?? null,
           theme: themeRef.current,
           hasEyes,
