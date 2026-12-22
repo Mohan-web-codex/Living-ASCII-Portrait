@@ -1139,3 +1139,34 @@ def test_head_health_and_telemetry_headers(client: TestClient) -> None:
     assert isinstance(body["rssMb"], (int, float)) and body["rssMb"] > 0.0
     assert body["visionMode"] in ("auto", "lite")
     assert body["engineVersion"] == 4
+
+
+def test_pre_cutout_fast_path_never_imports_mediapipe() -> None:
+    """Converting transparent RGBA or black-bg cutouts in a fresh process must never import mediapipe."""
+    import subprocess
+
+    script = (
+        "import io, sys; "
+        "from PIL import Image, ImageDraw; "
+        "from app.ascii_engine import convert_image_to_ascii; "
+        "w, h = 512, 512; "
+        "img = Image.new('RGBA', (w, h), (0, 0, 0, 0)); "
+        "d = ImageDraw.Draw(img); "
+        "d.ellipse([w*0.25, h*0.12, w*0.75, h*0.64], fill=(64, 62, 60, 255)); "
+        "d.ellipse([w*0.32, h*0.18, w*0.68, h*0.56], fill=(190, 185, 180, 255)); "
+        "d.polygon([(w*0.22, h*0.96), (w*0.30, h*0.62), (w*0.70, h*0.62), (w*0.78, h*0.96)], fill=(140, 145, 152, 255)); "
+        "buf = io.BytesIO(); img.save(buf, format='PNG'); "
+        "out = convert_image_to_ascii(buf.getvalue()); "
+        "assert out['visionEngine'] == 'fast-cutout'; "
+        "assert len(out['cells']) > 700; "
+        "assert 'mediapipe' not in sys.modules, 'mediapipe was imported on pre-cutout fast path!'; "
+        "print('ok')"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(BACKEND_DIR),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "ok" in proc.stdout
