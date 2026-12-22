@@ -4,20 +4,44 @@ services:
     runtime: python
     rootDir: backend
     plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    buildCommand: pip install --no-cache-dir -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --timeout-keep-alive 30 --no-access-log
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.11
+      - key: PYTHONUNBUFFERED
+        value: "1"
       - key: DATABASE_URL
         sync: false
       - key: ALLOWED_ORIGINS
         sync: false
+      - key: ENABLE_STARTUP_WARMUP
+        value: "0"
+      - key: VISION_MODE
+        value: auto
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: MKL_NUM_THREADS
+        value: "1"
+      - key: NUMEXPR_NUM_THREADS
+        value: "1"
+      - key: OPENCV_OPENCL_RUNTIME
+        value: disabled
+      - key: OPENCV_LOG_LEVEL
+        value: SILENT
+      - key: MPLBACKEND
+        value: Agg
       - key: MPLCONFIGDIR
         value: /tmp/matplotlib
       - key: TF_CPP_MIN_LOG_LEVEL
         value: "3"
+      - key: GLOG_minloglevel
+        value: "3"
+      - key: MEDIAPIPE_DISABLE_GPU
+        value: "1"
       - key: RATE_LIMIT_ENABLED
         value: "true"
