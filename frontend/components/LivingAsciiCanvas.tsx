@@ -663,12 +663,6 @@ export const LivingAsciiCanvas = forwardRef<
     const bucketY = Array.from({ length: BUCKETS }, () => new Float32Array(N));
     const bucketCnt = new Int32Array(BUCKETS);
 
-    const glowChar = new Uint8Array(N);
-    const glowX = new Float32Array(N);
-    const glowY = new Float32Array(N);
-    const glowAlpha = new Float32Array(N);
-    let glowCnt = 0;
-
     // Single-glyph luminance-dip swap state (strictly 1 char/cell, zero overlaps)
     const curDisplayIdx = new Uint8Array(baseIdx);
     const pendingSwapIdx = new Int16Array(N);
@@ -1617,6 +1611,18 @@ export const LivingAsciiCanvas = forwardRef<
       return outCanvas;
     };
 
+    let isCanvasVisible = true;
+    const io =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver((entries) => {
+            isCanvasVisible = entries.some((entry) => entry.isIntersecting);
+            if (isCanvasVisible) {
+              lastTime = performance.now();
+            }
+          })
+        : null;
+    io?.observe(canvas);
+
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         lastTime = performance.now();
@@ -1667,7 +1673,7 @@ export const LivingAsciiCanvas = forwardRef<
     const renderFrame = (now: number) => {
       if (!active) return;
 
-      if (document.visibilityState === "hidden") {
+      if (document.visibilityState === "hidden" || !isCanvasVisible) {
         lastTime = now;
         rafId = requestAnimationFrame(renderFrame);
         return;
@@ -1738,11 +1744,11 @@ export const LivingAsciiCanvas = forwardRef<
       }
 
       bucketCnt.fill(0);
-      glowCnt = 0;
 
       const scale = camera.scale;
       const offX = camera.offsetX;
       const offY = camera.offsetY;
+      const cullPad = Math.max(12, CELL_H * scale * 1.6);
       const interactRamp = reduced ? 0 : smoothstep(2.5, 5.2, elapsed);
       // Tight focal hover radius (48u) prevents wide collapse while feeling responsive & alive
       const curRadius = 48;
@@ -2180,7 +2186,7 @@ export const LivingAsciiCanvas = forwardRef<
 
         const sx = offX + px * scale;
         const sy = offY + py * scale;
-        if (sx < -24 || sx > vw + 24 || sy < -24 || sy > vh + 24) continue;
+        if (sx < -cullPad || sx > vw + cullPad || sy < -cullPad || sy > vh + cullPad) continue;
 
         const bIdx = clamp(
           Math.floor(((lum - 16) / 239) * (BUCKETS - 1)),
@@ -2192,19 +2198,6 @@ export const LivingAsciiCanvas = forwardRef<
         bucketChar[bIdx][pos] = charIdx;
         bucketX[bIdx][pos] = sx;
         bucketY[bIdx][pos] = sy;
-
-        if (glowEnabledRef.current && (lum > 205 || extraGlow > 0.18)) {
-          const gStrength = clamp(
-            ((lum - 196) / 59) * 0.5 + extraGlow,
-            0.1,
-            1.0,
-          );
-          glowChar[glowCnt] = charIdx;
-          glowX[glowCnt] = sx;
-          glowY[glowCnt] = sy;
-          glowAlpha[glowCnt] = gStrength;
-          glowCnt++;
-        }
       }
 
       lastMaxDispPx = frameMaxDispPx;
@@ -2380,36 +2373,21 @@ export const LivingAsciiCanvas = forwardRef<
       }
 
       // =====================================================================
-      // RENDER PASS 2: GPU-FRIENDLY BILINEAR MULTI-STAGE BLOOM (NO ctx.filter)
+      // RENDER PASS 2: 1-BLIT GPU BILINEAR BLOOM (zero per-cell fillText)
       // =====================================================================
-      if (glowEnabledRef.current && glowCnt > 0 && glowCtx) {
+      if (glowEnabledRef.current && glowCtx) {
         const gw = glowCanvas.width;
         const gh = glowCanvas.height;
-        const gsx = gw / vw;
-        const gsy = gh / vh;
 
         glowCtx.setTransform(1, 0, 0, 1, 0, 0);
         glowCtx.clearRect(0, 0, gw, gh);
-        const gFontSize = Math.max(2.2, fontSize * gsy);
-        glowCtx.font = `600 ${gFontSize.toFixed(2)}px "SF Mono", "Menlo", "Consolas", monospace`;
-        glowCtx.textAlign = "center";
-        glowCtx.textBaseline = "middle";
-        glowCtx.fillStyle = palette.glowColor;
-
-        for (let j = 0; j < glowCnt; j++) {
-          if (glowAlpha[j] > 0.22) {
-            glowCtx.fillText(
-              RAMP[glowChar[j]] ?? " ",
-              glowX[j] * gsx,
-              glowY[j] * gsy,
-            );
-          }
-        }
+        glowCtx.imageSmoothingEnabled = true;
+        glowCtx.drawImage(canvas, 0, 0, gw, gh);
 
         ctx.save();
         ctx.imageSmoothingEnabled = true;
         ctx.globalCompositeOperation = "lighter";
-        ctx.globalAlpha = 0.24;
+        ctx.globalAlpha = 0.22;
         ctx.drawImage(glowCanvas, 0, 0, vw, vh);
 
         if (glowCtx2 && frameTimeEmaMs < 24) {
@@ -2419,7 +2397,7 @@ export const LivingAsciiCanvas = forwardRef<
           glowCtx2.clearRect(0, 0, gw2, gh2);
           glowCtx2.imageSmoothingEnabled = true;
           glowCtx2.drawImage(glowCanvas, 0, 0, gw2, gh2);
-          ctx.globalAlpha = 0.14;
+          ctx.globalAlpha = 0.12;
           ctx.drawImage(glowCanvas2, 0, 0, vw, vh);
         }
         ctx.restore();
@@ -2504,6 +2482,7 @@ export const LivingAsciiCanvas = forwardRef<
       active = false;
       clearTimeout(fontTimeout);
       if (rafId) cancelAnimationFrame(rafId);
+      io?.disconnect();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       renderCleanSnapshotRef.current = null;
       clearCursorTriggerRef.current = null;
