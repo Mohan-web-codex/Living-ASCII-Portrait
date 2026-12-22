@@ -259,6 +259,8 @@ def peek_vision_backend() -> str:
 
 
 def get_active_vision_backend() -> str:
+    if get_vision_mode() == "lite":
+        return "opencv"
     _init_vision_runners()
     if _FACE_LANDMARKER is not None or _BINARY_SEGMENTER is not None or _MULTICLASS_SEGMENTER is not None:
         return "mediapipe"
@@ -1978,7 +1980,11 @@ def convert_image_to_ascii(image_bytes: bytes) -> Dict[str, Any]:
         "visionEngine": (
             "fast-cutout"
             if used_fast_cutout
-            else ("mediapipe" if mp_face is not None or has_person else get_active_vision_backend())
+            else (
+                "mediapipe"
+                if (mp_face is not None or (has_person and get_vision_mode() != "lite" and mp_res.get("person_mask") is not None))
+                else get_active_vision_backend()
+            )
         ),
         "faceCenter": [round(face_cx / CANVAS_W, 6), round(face_cy / CANVAS_H, 6)],
         "faceBox": {

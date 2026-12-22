@@ -1207,3 +1207,43 @@ def test_lru_cache_etag_304_and_view_count_consistency(client: TestClient) -> No
     r_view2 = client.get(f"/api/portraits/{slug}")
     assert r_view2.status_code == 200
     assert r_view2.json()["viewCount"] == 2
+
+
+def test_vision_mode_lite_skips_mediapipe_completely() -> None:
+    """VISION_MODE=lite must process bright-background portraits via OpenCV GrabCut/Haar without importing mediapipe."""
+    import os
+    import subprocess
+
+    script = (
+        "import io, sys; "
+        "from PIL import Image, ImageDraw; "
+        "from app.ascii_engine import convert_image_to_ascii, peek_vision_backend; "
+        "assert peek_vision_backend() == 'opencv'; "
+        "w, h = 380, 440; "
+        "img = Image.new('RGB', (w, h), (225, 225, 228)); "
+        "d = ImageDraw.Draw(img); "
+        "d.ellipse([w*0.24, h*0.10, w*0.76, h*0.66], fill=(60, 58, 56)); "
+        "d.ellipse([w*0.31, h*0.16, w*0.69, h*0.58], fill=(192, 184, 176)); "
+        "d.ellipse([w*0.36, h*0.31, w*0.45, h*0.35], fill=(238, 238, 240)); "
+        "d.ellipse([w*0.39, h*0.315, w*0.42, h*0.345], fill=(18, 18, 22)); "
+        "d.ellipse([w*0.55, h*0.31, w*0.64, h*0.35], fill=(238, 238, 240)); "
+        "d.ellipse([w*0.58, h*0.315, w*0.61, h*0.345], fill=(18, 18, 22)); "
+        "d.polygon([(w*0.20, h), (w*0.30, h*0.62), (w*0.70, h*0.62), (w*0.80, h)], fill=(142, 146, 154)); "
+        "buf = io.BytesIO(); img.save(buf, format='PNG'); "
+        "out = convert_image_to_ascii(buf.getvalue()); "
+        "assert out['visionEngine'] == 'opencv'; "
+        "assert len(out['cells']) > 500; "
+        "assert 'mediapipe' not in sys.modules, 'mediapipe was imported in VISION_MODE=lite!'; "
+        "print('ok')"
+    )
+    env = dict(os.environ)
+    env["VISION_MODE"] = "lite"
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(BACKEND_DIR),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "ok" in proc.stdout
