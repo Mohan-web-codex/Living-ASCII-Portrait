@@ -1120,3 +1120,22 @@ def test_cold_import_skips_heavy_cv_and_mediapipe() -> None:
     )
     assert "ok:" in proc.stdout
     assert time.perf_counter() - t0 < 8.0
+
+
+def test_head_health_and_telemetry_headers(client: TestClient) -> None:
+    """HEAD and GET on / and /api/health must return 200 with X-Process-Time-Ms, bootMs, rssMb, and visionMode."""
+    h_root = client.head("/")
+    assert h_root.status_code == 200
+    assert float(h_root.headers.get("x-process-time-ms", "-1")) >= 0.0
+
+    h_health = client.head("/api/health")
+    assert h_health.status_code == 200
+    assert float(h_health.headers.get("x-process-time-ms", "-1")) >= 0.0
+
+    g_health = client.get("/api/health")
+    assert g_health.status_code == 200
+    body = g_health.json()
+    assert isinstance(body["bootMs"], int) and body["bootMs"] >= 0
+    assert isinstance(body["rssMb"], (int, float)) and body["rssMb"] > 0.0
+    assert body["visionMode"] in ("auto", "lite")
+    assert body["engineVersion"] == 4
