@@ -27,6 +27,9 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - name: Install backend dependencies
         run: pip install -r backend/requirements.txt
+      - name: Verify lazy cold-import startup
+        working-directory: backend
+        run: python -c "import sys, time; t=time.perf_counter(); import app.main; assert not any(m in sys.modules for m in ('cv2','numpy','PIL','mediapipe')); print(f'boot_import={time.perf_counter()-t:.2f}s')"
       - name: Run backend test suite
         run: pytest backend/tests/test_backend.py -v
 
