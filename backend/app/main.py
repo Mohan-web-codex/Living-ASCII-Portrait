@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from .ascii_engine import (
     are_vision_models_ready,
     convert_image_to_ascii,
+    get_vision_mode,
     peek_vision_backend,
     warmup_vision_models,
 )
@@ -180,6 +181,57 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
+def _get_rss_mb() -> float:
+    """Read current process RSS in MB using stdlib only (Linux /proc, POSIX resource, or Windows Win32)."""
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return round(int(parts[1]) / 1024.0, 1)
+    except OSError:
+        pass
+    try:
+        import resource  # type: ignore[import-not-found]
+
+        usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # macOS reports bytes; Linux reports KiB
+        divisor = 1024.0 * 1024.0 if os.uname().sysname == "Darwin" else 1024.0
+        return round(float(usage) / divisor, 1)
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+            import ctypes.wintypes
+
+            class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("cb", ctypes.wintypes.DWORD),
+                    ("PageFaultCount", ctypes.wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            counters = PROCESS_MEMORY_COUNTERS()
+            counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+            h_proc = ctypes.windll.kernel32.GetCurrentProcess()
+            if ctypes.windll.psapi.GetProcessMemoryInfo(
+                h_proc, ctypes.byref(counters), counters.cb
+            ):
+                return round(counters.WorkingSetSize / (1024.0 * 1024.0), 1)
+        except Exception:
+            pass
+    return 0.0
+
+
 @app.get("/")
 def root_status() -> dict[str, Any]:
     return {"service": "living-ascii-api", "status": "ok", "engineVersion": 4}
@@ -204,6 +256,9 @@ def health_check(response: Response) -> HealthResponse:
         dbError=storage.last_error,
         modelsReady=models_ready,
         uptimeMs=uptime_ms,
+        bootMs=APP_BOOT_MS,
+        rssMb=_get_rss_mb(),
+        visionMode=get_vision_mode(),
         storage=storage.backend_kind,
         vision=peek_vision_backend(),
         pillow=importlib.util.find_spec("PIL") is not None,
@@ -299,3 +354,6 @@ def get_portrait(
     else:
         response.headers["Cache-Control"] = "no-store, max-age=0"
     return record
+
+
+APP_BOOT_MS = max(0, int((time.monotonic() - SERVER_BOOT_MONO) * 1000))

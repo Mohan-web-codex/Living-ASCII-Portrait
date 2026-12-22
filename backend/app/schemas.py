@@ -124,6 +124,9 @@ class HealthResponse(BaseModel):
     dbError: Optional[str] = None
     modelsReady: bool = False
     uptimeMs: int = 0
+    bootMs: int = 0
+    rssMb: float = 0.0
+    visionMode: str = "auto"
     storage: str
     vision: str
     pillow: bool
