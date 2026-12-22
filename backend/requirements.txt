@@ -1,3 +1,4 @@
+# Lightweight Render Free dependencies (keep opencv-python-headless; exclude GUI opencv-python, torch, rembg)
 fastapi>=0.115.0
 uvicorn>=0.32.0
 python-multipart>=0.0.12
