@@ -22,6 +22,7 @@ import {
   formatLatencyCompact,
   initEngineHealthMonitor,
   probeEngineHealth,
+  recheckEngineHealth,
   useEngineHealth,
 } from "@/lib/engine-health";
 import { optimizeImageForUpload } from "@/lib/image-optimize";
@@ -138,8 +139,12 @@ export function UploadStudio() {
       (engineHealth.state === "ready" || engineHealth.dbReady)
   );
   const isOffline = engineHealth.state === "offline";
+  const isUnavailable = engineHealth.state === "unavailable";
   const showWakingPillClock =
-    !isOnline && !isOffline && engineHealth.wakeStartedAt !== null;
+    !isOnline &&
+    !isOffline &&
+    !isUnavailable &&
+    engineHealth.wakeStartedAt !== null;
 
   useEffect(() => {
     if (!showWakingPillClock) return;
@@ -366,6 +371,14 @@ export function UploadStudio() {
             >
               <WifiOff className="h-3 w-3" aria-hidden="true" />
               <span>Offline</span>
+            </span>
+          ) : isUnavailable ? (
+            <span
+              data-testid="engine-status-pill"
+              className="inline-flex min-h-[24px] items-center gap-1.5 rounded-full border border-rose-400/35 bg-rose-500/12 px-2.5 py-0.5 font-mono text-[11px] text-rose-200 select-none"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
+              <span>Engine unavailable</span>
             </span>
           ) : isOnline ? (
             <span
@@ -652,6 +665,35 @@ export function UploadStudio() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Inline Engine Unavailable Notice with Manual Recheck */}
+        {isUnavailable && !submitError && (
+          <div
+            data-testid="engine-unavailable-banner"
+            role="status"
+            aria-live="polite"
+            className="flex items-center justify-between gap-2.5 rounded-xl border border-rose-400/35 bg-rose-500/12 px-3 py-2 text-xs text-rose-100"
+          >
+            <div className="flex min-w-0 items-start gap-2">
+              <AlertCircle
+                className="mt-0.5 h-4 w-4 shrink-0 text-rose-300"
+                aria-hidden="true"
+              />
+              <span className="min-w-0 break-words">
+                {engineHealth.errorDetail ||
+                  "Backend did not respond after 2m (HTTP 502). Check Render deploy logs or free-tier usage."}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void recheckEngineHealth()}
+              disabled={engineHealth.probing}
+              className="min-h-[44px] shrink-0 cursor-pointer rounded-md border border-rose-300/45 bg-rose-500/25 px-3 py-1 text-[11px] font-medium text-white transition-colors hover:bg-rose-500/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 disabled:cursor-wait disabled:opacity-70 sm:min-h-[34px] sm:px-2.5"
+            >
+              Recheck
+            </button>
+          </div>
+        )}
 
         {/* Inline API / Conversion Error Alert */}
         {submitError && (
