@@ -14,6 +14,7 @@ import {
   type LoaderPhase,
 } from "@/components/AsciiConversionLoader";
 import { FeedbackProvider, useFeedback } from "@/components/FeedbackToast";
+import { bgSetTimeout, bgSleep } from "@/lib/bg-timer";
 import {
   initEngineHealthMonitor,
   markEngineConversionSucceeded,
@@ -58,24 +59,19 @@ const CACHE_KEY_PREFIX = "living_ascii_portrait:";
 const WAKE_RETRY_WINDOW_MS = 75_000;
 const HEALTH_POLL_INTERVAL_MS = 3_000;
 
+const TITLE_WAKING = "Waking server… — Living ASCII";
+const TITLE_CONVERTING = "Converting portrait… — Living ASCII";
+const TITLE_READY_BG = "✓ Portrait Ready — Living ASCII";
+
+const MANAGED_TITLES = new Set([
+  TITLE_WAKING,
+  TITLE_CONVERTING,
+  TITLE_READY_BG,
+]);
+
 function easeInOutQuad(t: number): number {
   const x = Math.max(0, Math.min(1, t));
   return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
-}
-
-function abortableSleep(ms: number, signal: AbortSignal): Promise<boolean> {
-  if (signal.aborted) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(true);
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve(false);
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 function PortraitTransitionInner({
@@ -104,11 +100,37 @@ function PortraitTransitionInner({
   const readySignaledRef = useRef<boolean>(false);
   const entranceReleasedRef = useRef<boolean>(false);
   const entranceListenersRef = useRef<Set<() => void>>(new Set());
-  const waitingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const navSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelWaitingRef = useRef<(() => void) | null>(null);
+  const cancelHoldRef = useRef<(() => void) | null>(null);
+  const cancelNavSafetyRef = useRef<(() => void) | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const stageRef = useRef<TransitionStage>("idle");
+
+  // Browser tab title tracking for background-tab progress
+  const originalTitleRef = useRef<string | null>(null);
+  const readyTargetTitleRef = useRef<string | null>(null);
+  const readyWhileHiddenRef = useRef<boolean>(false);
+
+  const setDocumentTitleSafe = useCallback((nextTitle: string) => {
+    if (typeof document === "undefined") return;
+    if (originalTitleRef.current === null && !MANAGED_TITLES.has(document.title)) {
+      originalTitleRef.current = document.title;
+    }
+    document.title = nextTitle;
+  }, []);
+
+  const restoreManagedTitle = useCallback((preferTarget = false) => {
+    if (typeof document === "undefined") return;
+    const fallback = preferTarget
+      ? readyTargetTitleRef.current || originalTitleRef.current
+      : originalTitleRef.current;
+    if (fallback && MANAGED_TITLES.has(document.title)) {
+      document.title = fallback;
+    }
+    readyWhileHiddenRef.current = false;
+    readyTargetTitleRef.current = null;
+    originalTitleRef.current = null;
+  }, []);
 
   useEffect(() => {
     stageRef.current = state.stage;
@@ -117,6 +139,52 @@ function PortraitTransitionInner({
   useEffect(() => {
     initEngineHealthMonitor();
   }, []);
+
+  // Re-assert background ready title during route change / async Next.js metadata streaming,
+  // and restore normal portrait title when the user switches back / focuses.
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") {
+      return;
+    }
+    const lockReadyTitle = () => {
+      if (!readyWhileHiddenRef.current || !document.hidden) return;
+      const current = document.title;
+      if (current === TITLE_READY_BG) return;
+      if (current && !MANAGED_TITLES.has(current)) {
+        readyTargetTitleRef.current = current;
+      }
+      document.title = TITLE_READY_BG;
+    };
+
+    lockReadyTitle();
+
+    let headObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined" && document.head) {
+      headObserver = new MutationObserver(() => {
+        lockReadyTitle();
+      });
+      headObserver.observe(document.head, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    }
+
+    const handleReturnToTab = () => {
+      if (document.hidden) return;
+      if (readyWhileHiddenRef.current) {
+        restoreManagedTitle(true);
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleReturnToTab);
+    window.addEventListener("focus", handleReturnToTab);
+    return () => {
+      headObserver?.disconnect();
+      document.removeEventListener("visibilitychange", handleReturnToTab);
+      window.removeEventListener("focus", handleReturnToTab);
+    };
+  }, [pathname, restoreManagedTitle]);
 
   const revokeLoaderPreview = useCallback(() => {
     if (loaderPreviewUrlRef.current) {
@@ -130,17 +198,17 @@ function PortraitTransitionInner({
       cancelAnimationFrame(progressRafRef.current);
       progressRafRef.current = 0;
     }
-    if (waitingTimeoutRef.current) {
-      clearTimeout(waitingTimeoutRef.current);
-      waitingTimeoutRef.current = null;
+    if (cancelWaitingRef.current) {
+      cancelWaitingRef.current();
+      cancelWaitingRef.current = null;
     }
-    if (holdTimerRef.current) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
+    if (cancelHoldRef.current) {
+      cancelHoldRef.current();
+      cancelHoldRef.current = null;
     }
-    if (navSafetyTimerRef.current) {
-      clearTimeout(navSafetyTimerRef.current);
-      navSafetyTimerRef.current = null;
+    if (cancelNavSafetyRef.current) {
+      cancelNavSafetyRef.current();
+      cancelNavSafetyRef.current = null;
     }
   }, []);
 
@@ -164,21 +232,54 @@ function PortraitTransitionInner({
     }
   }, []);
 
-  const beginReveal = useCallback(() => {
-    if (waitingTimeoutRef.current) {
-      clearTimeout(waitingTimeoutRef.current);
-      waitingTimeoutRef.current = null;
+  const handleWipeComplete = useCallback(() => {
+    if (cancelWaitingRef.current) {
+      cancelWaitingRef.current();
+      cancelWaitingRef.current = null;
     }
-    if (navSafetyTimerRef.current) {
-      clearTimeout(navSafetyTimerRef.current);
-      navSafetyTimerRef.current = null;
+    if (cancelNavSafetyRef.current) {
+      cancelNavSafetyRef.current();
+      cancelNavSafetyRef.current = null;
+    }
+    releaseEntrance();
+    targetSlugRef.current = null;
+    readySignaledRef.current = false;
+    revokeLoaderPreview();
+    if (typeof document !== "undefined" && !document.hidden) {
+      restoreManagedTitle(true);
+    }
+    setState({
+      stage: "idle",
+      progress: 0,
+      elapsedMs: 0,
+      previewUrl: null,
+      fileName: "",
+      recipientName: "",
+      wakingServer: false,
+    });
+  }, [releaseEntrance, restoreManagedTitle, revokeLoaderPreview]);
+
+  const beginReveal = useCallback(() => {
+    if (cancelWaitingRef.current) {
+      cancelWaitingRef.current();
+      cancelWaitingRef.current = null;
+    }
+    if (cancelNavSafetyRef.current) {
+      cancelNavSafetyRef.current();
+      cancelNavSafetyRef.current = null;
+    }
+    // If tab is still hidden when the target route mounts, complete transition
+    // immediately so the user sees their ready intro/portrait as soon as they return.
+    if (typeof document !== "undefined" && document.hidden) {
+      handleWipeComplete();
+      return;
     }
     setState((prev) =>
       prev.stage !== "idle" && prev.stage !== "revealing"
         ? { ...prev, stage: "revealing", progress: 100, wakingServer: false }
         : prev,
     );
-  }, []);
+  }, [handleWipeComplete]);
 
   // Zero-flash guard: never advance from navigating -> waitingForCanvas until pathname matches /{slug}
   useEffect(() => {
@@ -187,12 +288,19 @@ function PortraitTransitionInner({
     const expectedPath = `/${target}`;
     if (pathname !== expectedPath) return;
 
-    if (navSafetyTimerRef.current) {
-      clearTimeout(navSafetyTimerRef.current);
-      navSafetyTimerRef.current = null;
+    if (cancelNavSafetyRef.current) {
+      cancelNavSafetyRef.current();
+      cancelNavSafetyRef.current = null;
     }
 
     if (stageRef.current === "navigating") {
+      if (typeof document !== "undefined" && document.hidden) {
+        cancelWaitingRef.current = bgSetTimeout(() => {
+          cancelWaitingRef.current = null;
+          handleWipeComplete();
+        }, 0);
+        return;
+      }
       if (readySignaledRef.current) {
         beginReveal();
       } else {
@@ -206,12 +314,13 @@ function PortraitTransitionInner({
               }
             : prev,
         );
-        waitingTimeoutRef.current = setTimeout(() => {
+        cancelWaitingRef.current = bgSetTimeout(() => {
+          cancelWaitingRef.current = null;
           beginReveal();
         }, 3000);
       }
     }
-  }, [beginReveal, pathname]);
+  }, [beginReveal, handleWipeComplete, pathname]);
 
   const notifyPortraitMounted = useCallback(
     (slug: string) => {
@@ -265,30 +374,6 @@ function PortraitTransitionInner({
     [],
   );
 
-  const handleWipeComplete = useCallback(() => {
-    if (waitingTimeoutRef.current) {
-      clearTimeout(waitingTimeoutRef.current);
-      waitingTimeoutRef.current = null;
-    }
-    if (navSafetyTimerRef.current) {
-      clearTimeout(navSafetyTimerRef.current);
-      navSafetyTimerRef.current = null;
-    }
-    releaseEntrance();
-    targetSlugRef.current = null;
-    readySignaledRef.current = false;
-    revokeLoaderPreview();
-    setState({
-      stage: "idle",
-      progress: 0,
-      elapsedMs: 0,
-      previewUrl: null,
-      fileName: "",
-      recipientName: "",
-      wakingServer: false,
-    });
-  }, [releaseEntrance, revokeLoaderPreview]);
-
   const startConversion = useCallback(
     (
       payload: PortraitUploadPayload,
@@ -307,6 +392,9 @@ function PortraitTransitionInner({
       targetSlugRef.current = null;
       readySignaledRef.current = false;
       entranceReleasedRef.current = false;
+      readyWhileHiddenRef.current = false;
+      readyTargetTitleRef.current = `For ${payload.recipientName} — Living ASCII Portrait`;
+      setDocumentTitleSafe(TITLE_CONVERTING);
 
       const reducedMotion = window.matchMedia(
         "(prefers-reduced-motion: reduce)",
@@ -334,6 +422,40 @@ function PortraitTransitionInner({
         recipientName: payload.recipientName,
         wakingServer: false,
       });
+
+      const dispatchNavigation = (record: PortraitRecord, hiddenNow: boolean) => {
+        if (completingDispatched) return;
+        completingDispatched = true;
+        if (progressRafRef.current) {
+          cancelAnimationFrame(progressRafRef.current);
+          progressRafRef.current = 0;
+        }
+        const slug = record.slug;
+        targetSlugRef.current = slug;
+        if (hiddenNow) {
+          readyWhileHiddenRef.current = true;
+          setDocumentTitleSafe(TITLE_READY_BG);
+        } else {
+          restoreManagedTitle(true);
+        }
+        setState((prev) => ({
+          ...prev,
+          stage: "navigating",
+          progress: 100,
+          wakingServer: false,
+        }));
+        router.push(`/${slug}`);
+        cancelNavSafetyRef.current = bgSetTimeout(() => {
+          cancelNavSafetyRef.current = null;
+          if (
+            stageRef.current === "navigating" &&
+            typeof window !== "undefined" &&
+            window.location.pathname === `/${slug}`
+          ) {
+            beginReveal();
+          }
+        }, hiddenNow ? 800 : 4500);
+      };
 
       const tick = (now: number) => {
         if (apiFailed || controller.signal.aborted) return;
@@ -394,35 +516,46 @@ function PortraitTransitionInner({
         if (rampP < 1) {
           progressRafRef.current = requestAnimationFrame(tick);
         } else if (apiResult && !completingDispatched) {
-          completingDispatched = true;
-          const slug = apiResult.slug;
+          const finishedRecord = apiResult;
           const holdMs = reducedMotion ? 40 : 120;
-          holdTimerRef.current = setTimeout(() => {
-            targetSlugRef.current = slug;
-            setState((prev) => ({
-              ...prev,
-              stage: "navigating",
-              progress: 100,
-              wakingServer: false,
-            }));
-            router.push(`/${slug}`);
-            navSafetyTimerRef.current = setTimeout(() => {
-              if (
-                stageRef.current === "navigating" &&
-                typeof window !== "undefined" &&
-                window.location.pathname === `/${slug}`
-              ) {
-                beginReveal();
-              }
-            }, 4500);
+          cancelHoldRef.current = bgSetTimeout(() => {
+            cancelHoldRef.current = null;
+            dispatchNavigation(
+              finishedRecord,
+              typeof document !== "undefined" && document.hidden,
+            );
           }, holdMs);
         }
       };
+
+      const onVisibilityChange = () => {
+        if (apiFailed || controller.signal.aborted) return;
+        if (typeof document === "undefined") return;
+        if (document.hidden) {
+          if (apiDone && apiResult && !completingDispatched) {
+            dispatchNavigation(apiResult, true);
+          }
+        } else {
+          lastNow = performance.now();
+          if (
+            !progressRafRef.current &&
+            !completingDispatched &&
+            (stageRef.current === "uploading" || stageRef.current === "completing")
+          ) {
+            progressRafRef.current = requestAnimationFrame(tick);
+          }
+        }
+      };
+
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", onVisibilityChange);
+      }
 
       progressRafRef.current = requestAnimationFrame(tick);
 
       void (async () => {
         const waitUntilBackendReady = async (httpStatus?: number): Promise<boolean> => {
+          setDocumentTitleSafe(TITLE_WAKING);
           setState((prev) =>
             prev.stage === "uploading" ? { ...prev, wakingServer: true } : prev,
           );
@@ -438,9 +571,13 @@ function PortraitTransitionInner({
             }
             const health = await probeEngineHealth();
             if (health.reachable && health.dbReady) {
+              setDocumentTitleSafe(TITLE_CONVERTING);
               return true;
             }
-            const slept = await abortableSleep(
+            if (health.state === "unavailable") {
+              return false;
+            }
+            const slept = await bgSleep(
               HEALTH_POLL_INTERVAL_MS,
               controller.signal,
             );
@@ -542,11 +679,20 @@ function PortraitTransitionInner({
           apiResult = record;
           apiDone = true;
           router.prefetch(`/${record.slug}`);
+
+          // Hidden tabs throttle requestAnimationFrame completely: navigate immediately
+          // so the portrait/intro is already loaded when the user clicks back.
+          if (typeof document !== "undefined" && document.hidden) {
+            dispatchNavigation(record, true);
+          } else if (reducedMotion) {
+            // Keep brief showcase feel only on visible tabs
+          }
         } catch (err: unknown) {
           if (controller.signal.aborted) return;
           apiFailed = true;
           cleanupTimers();
           revokeLoaderPreview();
+          restoreManagedTitle(false);
           setState({
             stage: "idle",
             progress: 0,
@@ -581,10 +727,22 @@ function PortraitTransitionInner({
             description: message,
           });
           onError(message);
+        } finally {
+          if (typeof document !== "undefined") {
+            document.removeEventListener("visibilitychange", onVisibilityChange);
+          }
         }
       })();
     },
-    [beginReveal, cleanupTimers, pushToast, revokeLoaderPreview, router],
+    [
+      beginReveal,
+      cleanupTimers,
+      pushToast,
+      restoreManagedTitle,
+      revokeLoaderPreview,
+      router,
+      setDocumentTitleSafe,
+    ],
   );
 
   return (
