@@ -1,20 +1,25 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { bgSetTimeout } from "@/lib/bg-timer";
 
 export type EngineTelemetryState =
   | "checking"
   | "container_waking"
   | "initializing"
   | "ready"
+  | "unavailable"
   | "offline";
 
 export type BootPhase = "starting_db" | "loading_models" | "ready";
 export type WakeReason =
   | "render_wake_page"
+  | "service_suspended"
   | "timeout"
   | "bad_gateway"
-  | "network_error";
+  | "network_error"
+  | "backend_error"
+  | "wake_timeout";
 
 export interface EngineHealthSnapshot {
   state: EngineTelemetryState;
@@ -29,17 +34,22 @@ export interface EngineHealthSnapshot {
   storage: string | null;
   httpStatus: number | null;
   reason: WakeReason | null;
+  errorDetail: string | null;
   latencyMs: number | null;
   checkedAt: string | null;
   probeCount: number;
   wakeStartedAt: number | null;
   consecutiveFailures: number;
+  consecutiveFastErrors: number;
 }
 
-const WAKE_STARTED_STORAGE_KEY = "living_ascii_wake_started_at";
+export const WAKE_STARTED_STORAGE_KEY = "living_ascii_wake_started_at";
 const PROBE_INTERVAL_MS = 2500;
-const PROBE_TIMEOUT_MS = 6500;
-const MAX_STALE_WAKE_MS = 30 * 60 * 1000;
+const PROBE_TIMEOUT_MS = 12_500;
+const MAX_STALE_WAKE_MS = 5 * 60 * 1000;
+export const MAX_WAKE_WAIT_MS = 120_000;
+const FAST_ERROR_LATENCY_MS = 500;
+const MAX_FAST_ERRORS = 3;
 
 const SERVER_SNAPSHOT: EngineHealthSnapshot = {
   state: "checking",
@@ -54,11 +64,13 @@ const SERVER_SNAPSHOT: EngineHealthSnapshot = {
   storage: null,
   httpStatus: null,
   reason: null,
+  errorDetail: null,
   latencyMs: null,
   checkedAt: null,
   probeCount: 0,
   wakeStartedAt: null,
   consecutiveFailures: 0,
+  consecutiveFastErrors: 0,
 };
 
 let currentSnapshot: EngineHealthSnapshot = { ...SERVER_SNAPSHOT };
@@ -67,7 +79,7 @@ const listeners = new Set<() => void>();
 let started = false;
 let inFlightPromise: Promise<EngineHealthSnapshot> | null = null;
 let inFlightAbort: AbortController | null = null;
-let scheduledTimer: number | null = null;
+let cancelScheduledTimer: (() => void) | null = null;
 
 function emit() {
   for (const listener of listeners) {
@@ -90,7 +102,10 @@ function readPersistedWakeStart(): number | null {
     const raw = window.sessionStorage.getItem(WAKE_STARTED_STORAGE_KEY);
     if (!raw) return null;
     const parsed = Number.parseInt(raw, 10);
-    if (!Number.isFinite(parsed) || parsed <= 0) return null;
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      window.sessionStorage.removeItem(WAKE_STARTED_STORAGE_KEY);
+      return null;
+    }
     if (Date.now() - parsed > MAX_STALE_WAKE_MS) {
       window.sessionStorage.removeItem(WAKE_STARTED_STORAGE_KEY);
       return null;
@@ -115,9 +130,9 @@ function persistWakeStart(ts: number | null) {
 }
 
 function clearScheduledRetry() {
-  if (scheduledTimer !== null && typeof window !== "undefined") {
-    window.clearTimeout(scheduledTimer);
-    scheduledTimer = null;
+  if (cancelScheduledTimer) {
+    cancelScheduledTimer();
+    cancelScheduledTimer = null;
   }
 }
 
@@ -127,8 +142,8 @@ function scheduleNextProbe(delayMs = PROBE_INTERVAL_MS) {
   if (typeof navigator !== "undefined" && !navigator.onLine) {
     return;
   }
-  scheduledTimer = window.setTimeout(() => {
-    scheduledTimer = null;
+  cancelScheduledTimer = bgSetTimeout(() => {
+    cancelScheduledTimer = null;
     void probeEngineHealth();
   }, delayMs);
 }
@@ -155,6 +170,54 @@ function isHtmlLike(contentType: string, body: string): boolean {
   return trimmed.startsWith("<") || /<!doctype\s+html/i.test(trimmed);
 }
 
+function formatUnavailableDetail(
+  reason: WakeReason,
+  httpStatus: number | null,
+  rawDetail: string | null,
+  timedOutAfterCap: boolean
+): string {
+  if (reason === "service_suspended") {
+    return (
+      rawDetail ||
+      "Backend service appears suspended or out of free-tier hours. Check Render dashboard."
+    );
+  }
+  if (timedOutAfterCap) {
+    const codePart = httpStatus ? ` (HTTP ${httpStatus})` : "";
+    return `Backend did not respond after 2m${codePart}. Check Render deploy logs or free-tier usage.`;
+  }
+  if (reason === "backend_error" || httpStatus === 404 || httpStatus === 500) {
+    const codePart = httpStatus ? ` (HTTP ${httpStatus})` : "";
+    return (
+      rawDetail ||
+      `Backend returned an error${codePart}. Check Render deploy logs or BACKEND_API_URL.`
+    );
+  }
+  const codePart = httpStatus ? ` (HTTP ${httpStatus})` : "";
+  return (
+    rawDetail ||
+    `Backend is currently unreachable${codePart}. Check Render deploy logs or free-tier usage.`
+  );
+}
+
+function normalizeReason(
+  raw: unknown,
+  fallback: WakeReason
+): WakeReason {
+  if (
+    raw === "render_wake_page" ||
+    raw === "service_suspended" ||
+    raw === "timeout" ||
+    raw === "bad_gateway" ||
+    raw === "network_error" ||
+    raw === "backend_error" ||
+    raw === "wake_timeout"
+  ) {
+    return raw;
+  }
+  return fallback;
+}
+
 export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
   if (inFlightPromise) {
     return inFlightPromise;
@@ -174,9 +237,9 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
 
   const controller = new AbortController();
   inFlightAbort = controller;
-  const timeoutId =
+  const cancelTimeout =
     typeof window !== "undefined"
-      ? window.setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
+      ? bgSetTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
       : null;
 
   const attemptNum = currentSnapshot.probeCount + 1;
@@ -210,27 +273,21 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
         }
       }
 
-      // Case 1: HTML error page or invalid/gateway error payload
       const parsedReachable =
         parsed && typeof parsed.reachable === "boolean"
           ? parsed.reachable
           : null;
 
-      if (
-        !parsed ||
-        parsedReachable === false ||
-        res.status >= 500
-      ) {
-        const reasonRaw = parsed?.reason;
-        const reason: WakeReason =
-          reasonRaw === "render_wake_page" ||
-          reasonRaw === "timeout" ||
-          reasonRaw === "bad_gateway" ||
-          reasonRaw === "network_error"
-            ? reasonRaw
-            : isHtmlLike(contentType, rawText)
-              ? "render_wake_page"
-              : "bad_gateway";
+      // Case 1: Suspended, backend error, HTML wake page, or gateway error
+      if (!parsed || parsedReachable === false || res.status >= 500) {
+        const parsedState =
+          parsed && typeof parsed.state === "string" ? parsed.state : "";
+        const parsedDetail =
+          parsed && typeof parsed.detail === "string" ? parsed.detail : null;
+        const reason = normalizeReason(
+          parsed?.reason,
+          isHtmlLike(contentType, rawText) ? "render_wake_page" : "bad_gateway"
+        );
         const httpStatus =
           parsed && typeof parsed.httpStatus === "number"
             ? parsed.httpStatus
@@ -239,7 +296,64 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
           parsed && typeof parsed.latencyMs === "number"
             ? parsed.latencyMs
             : measuredLatencyMs;
+
         const wakeStartedAt = ensureWakeStarted();
+        const wakeElapsedMs = Math.max(0, Date.now() - wakeStartedAt);
+        const nextFailures = currentSnapshot.consecutiveFailures + 1;
+        const isFastFailure =
+          latencyMs < FAST_ERROR_LATENCY_MS &&
+          (parsedState === "backend_error" ||
+            httpStatus === 502 ||
+            httpStatus === 500 ||
+            httpStatus === 404);
+        const nextFastErrors = isFastFailure
+          ? currentSnapshot.consecutiveFastErrors + 1
+          : 0;
+
+        const hitWakeCap = wakeElapsedMs >= MAX_WAKE_WAIT_MS;
+        const isHardHttpError =
+          (parsedState === "backend_error" &&
+            (httpStatus === 404 || httpStatus === 500) &&
+            nextFailures >= 2) ||
+          nextFastErrors >= MAX_FAST_ERRORS;
+        const shouldEscalateUnavailable =
+          parsedState === "service_suspended" ||
+          reason === "service_suspended" ||
+          hitWakeCap ||
+          isHardHttpError;
+
+        if (shouldEscalateUnavailable) {
+          const finalReason: WakeReason = hitWakeCap ? "wake_timeout" : reason;
+          persistWakeStart(null);
+          clearScheduledRetry();
+          setSnapshot({
+            state: "unavailable",
+            probing: false,
+            reachable: false,
+            phase: null,
+            dbReady: false,
+            dbError: null,
+            modelsReady: false,
+            uptimeMs: null,
+            httpStatus,
+            reason: finalReason,
+            errorDetail: formatUnavailableDetail(
+              finalReason,
+              httpStatus,
+              parsedDetail,
+              hitWakeCap
+            ),
+            latencyMs,
+            checkedAt:
+              parsed && typeof parsed.checkedAt === "string"
+                ? parsed.checkedAt
+                : nowIso,
+            wakeStartedAt: null,
+            consecutiveFailures: nextFailures,
+            consecutiveFastErrors: nextFastErrors,
+          });
+          return currentSnapshot;
+        }
 
         setSnapshot({
           state: "container_waking",
@@ -252,13 +366,15 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
           uptimeMs: null,
           httpStatus,
           reason,
+          errorDetail: null,
           latencyMs,
           checkedAt:
             parsed && typeof parsed.checkedAt === "string"
               ? parsed.checkedAt
               : nowIso,
           wakeStartedAt,
-          consecutiveFailures: currentSnapshot.consecutiveFailures + 1,
+          consecutiveFailures: nextFailures,
+          consecutiveFastErrors: nextFastErrors,
         });
         scheduleNextProbe(PROBE_INTERVAL_MS);
         return currentSnapshot;
@@ -293,13 +409,40 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
       const engineVersion =
         typeof parsed.engineVersion === "number" ? parsed.engineVersion : 4;
       const storage =
-        typeof parsed.storage === "string" ? parsed.storage : currentSnapshot.storage;
+        typeof parsed.storage === "string"
+          ? parsed.storage
+          : currentSnapshot.storage;
 
-      // Once reachable && dbReady, backend can accept uploads cleanly -> clear wake clock.
-      const wakeStartedAt =
-        dbReady ? null : ensureWakeStarted();
+      const wakeStartedAt = dbReady ? null : ensureWakeStarted();
       if (dbReady) {
         persistWakeStart(null);
+      } else if (wakeStartedAt !== null && Date.now() - wakeStartedAt >= MAX_WAKE_WAIT_MS) {
+        persistWakeStart(null);
+        clearScheduledRetry();
+        setSnapshot({
+          state: "unavailable",
+          probing: false,
+          reachable: true,
+          phase,
+          dbReady,
+          dbError,
+          modelsReady,
+          uptimeMs,
+          engineVersion,
+          storage,
+          httpStatus: typeof parsed.httpStatus === "number" ? parsed.httpStatus : res.status,
+          reason: "wake_timeout",
+          errorDetail:
+            dbError ||
+            "Database initialization took longer than 2m. Check Neon or Render logs.",
+          latencyMs,
+          checkedAt:
+            typeof parsed.checkedAt === "string" ? parsed.checkedAt : nowIso,
+          wakeStartedAt: null,
+          consecutiveFailures: currentSnapshot.consecutiveFailures + 1,
+          consecutiveFastErrors: 0,
+        });
+        return currentSnapshot;
       }
 
       setSnapshot({
@@ -318,11 +461,13 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
             ? parsed.httpStatus
             : res.status,
         reason: null,
+        errorDetail: null,
         latencyMs,
         checkedAt:
           typeof parsed.checkedAt === "string" ? parsed.checkedAt : nowIso,
         wakeStartedAt,
         consecutiveFailures: 0,
+        consecutiveFastErrors: 0,
       });
 
       if (!isFullyReady) {
@@ -352,6 +497,48 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
       }
 
       const wakeStartedAt = ensureWakeStarted();
+      const wakeElapsedMs = Math.max(0, Date.now() - wakeStartedAt);
+      const nextFailures = currentSnapshot.consecutiveFailures + 1;
+      const httpStatus = timedOut ? 504 : 502;
+      const isFastFailure =
+        !timedOut && measuredLatencyMs < FAST_ERROR_LATENCY_MS;
+      const nextFastErrors = isFastFailure
+        ? currentSnapshot.consecutiveFastErrors + 1
+        : 0;
+      const hitWakeCap = wakeElapsedMs >= MAX_WAKE_WAIT_MS;
+
+      if (hitWakeCap || nextFastErrors >= MAX_FAST_ERRORS) {
+        const finalReason: WakeReason = hitWakeCap
+          ? "wake_timeout"
+          : "network_error";
+        persistWakeStart(null);
+        clearScheduledRetry();
+        setSnapshot({
+          state: "unavailable",
+          probing: false,
+          reachable: false,
+          phase: null,
+          dbReady: false,
+          dbError: null,
+          modelsReady: false,
+          uptimeMs: null,
+          httpStatus,
+          reason: finalReason,
+          errorDetail: formatUnavailableDetail(
+            finalReason,
+            httpStatus,
+            null,
+            hitWakeCap
+          ),
+          latencyMs: measuredLatencyMs,
+          checkedAt: new Date().toISOString(),
+          wakeStartedAt: null,
+          consecutiveFailures: nextFailures,
+          consecutiveFastErrors: nextFastErrors,
+        });
+        return currentSnapshot;
+      }
+
       setSnapshot({
         state: "container_waking",
         probing: false,
@@ -361,18 +548,20 @@ export async function probeEngineHealth(): Promise<EngineHealthSnapshot> {
         dbError: null,
         modelsReady: false,
         uptimeMs: null,
-        httpStatus: timedOut ? 504 : 502,
+        httpStatus,
         reason: timedOut ? "timeout" : "network_error",
+        errorDetail: null,
         latencyMs: measuredLatencyMs,
         checkedAt: new Date().toISOString(),
         wakeStartedAt,
-        consecutiveFailures: currentSnapshot.consecutiveFailures + 1,
+        consecutiveFailures: nextFailures,
+        consecutiveFastErrors: nextFastErrors,
       });
       scheduleNextProbe(PROBE_INTERVAL_MS);
       return currentSnapshot;
     } finally {
-      if (timeoutId !== null && typeof window !== "undefined") {
-        window.clearTimeout(timeoutId);
+      if (cancelTimeout) {
+        cancelTimeout();
       }
       if (inFlightAbort === controller) {
         inFlightAbort = null;
@@ -395,16 +584,14 @@ export function notifyColdStartEncountered(opts?: {
   reason?: WakeReason;
 }) {
   const wakeStartedAt = ensureWakeStarted(opts?.requestStartedAtMs);
-  if (
-    opts?.httpStatus !== undefined ||
-    !currentSnapshot.dbReady
-  ) {
+  if (opts?.httpStatus !== undefined || !currentSnapshot.dbReady) {
     setSnapshot({
       state: "container_waking",
       reachable: false,
       dbReady: false,
       modelsReady: false,
       wakeStartedAt,
+      errorDetail: null,
       httpStatus: opts?.httpStatus ?? currentSnapshot.httpStatus ?? 502,
       reason: opts?.reason ?? currentSnapshot.reason ?? "bad_gateway",
     });
@@ -426,9 +613,28 @@ export function markEngineConversionSucceeded() {
     dbError: null,
     httpStatus: 200,
     reason: null,
+    errorDetail: null,
     wakeStartedAt: null,
     consecutiveFailures: 0,
+    consecutiveFastErrors: 0,
   });
+}
+
+export function recheckEngineHealth(): Promise<EngineHealthSnapshot> {
+  persistWakeStart(null);
+  clearScheduledRetry();
+  inFlightAbort?.abort();
+  setSnapshot({
+    state: "checking",
+    reachable: null,
+    reason: null,
+    errorDetail: null,
+    httpStatus: null,
+    wakeStartedAt: null,
+    consecutiveFailures: 0,
+    consecutiveFastErrors: 0,
+  });
+  return probeEngineHealth();
 }
 
 export function initEngineHealthMonitor() {
@@ -456,12 +662,22 @@ export function initEngineHealthMonitor() {
         checkedAt: new Date().toISOString(),
       });
     });
+    document.addEventListener("visibilitychange", () => {
+      if (
+        document.visibilityState === "visible" &&
+        currentSnapshot.state !== "ready" &&
+        currentSnapshot.state !== "unavailable"
+      ) {
+        void probeEngineHealth();
+      }
+    });
   }
 
   if (
     currentSnapshot.state !== "ready" &&
+    currentSnapshot.state !== "unavailable" &&
     !inFlightPromise &&
-    scheduledTimer === null
+    cancelScheduledTimer === null
   ) {
     void probeEngineHealth();
   }
